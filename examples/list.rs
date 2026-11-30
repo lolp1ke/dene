@@ -22,7 +22,7 @@ fn main() {
   app.run(move |cx| {
     cx.open_window(WindowOptions::default(), move |window, cx| {
       cx.new_entity(|cx| ListExample::new(window, cx))
-    })
+    });
   });
 }
 
@@ -280,24 +280,18 @@ impl ListAdapter for TitlesListAdapter {
 
   fn render_item(
     &mut self,
-    idx_path: IndexPath,
+    idx: IndexPath,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
   ) -> Option<Self::Item>
   where
     Self: Sized,
   {
-    let selected = self
-      .selected_idx
-      .is_some_and(|current| current.eq_row(idx_path));
+    let selected = self.selected_idx.is_some_and(|current| current.eq_row(idx));
     let confirmed = self
       .confirmed_idx
-      .is_some_and(|current| current.eq_row(idx_path));
-    let title = self
-      .sections
-      .get(idx_path.section)?
-      .titles
-      .get(idx_path.row)?;
+      .is_some_and(|current| current.eq_row(idx));
+    let title = self.sections.get(idx.section)?.titles.get(idx.row)?;
 
     Some(TitleListItem::new(title.clone(), selected, confirmed))
   }

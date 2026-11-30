@@ -5,33 +5,29 @@ use std::rc::Rc;
 use crate::{
   AnyElement, App, Component, Confirmable, Context, Disableable, Div,
   ElementExt, Entity, EventDispatcher, FocusHandle, Focusable, IndexPath,
-  InteractiveElement, IntoElement, Keybind, Keystroke, ParentElement, Render,
+  InteractiveElement, IntoElement, Keybind, Keystroke, ParentElement,
   RenderOnce, ScrollAlignment, Selectable, StyleRefinement, StyleableElement,
-  UniformListScrollHandle, Window, div, uniform_list,
+  UniformListScrollHandle, Window, actions, div, uniform_list,
 };
 
 use smallvec::SmallVec;
 
-mod actions {
-  use crate::actions;
-
-  actions! {
-    "list",
-    [
-      Prev,
-      Next,
-      Cancel,
-      Submit,
-    ]
-  }
+actions! {
+  "list",
+  [
+    Prev,
+    Next,
+    Cancel,
+    Submit,
+  ]
 }
-use actions::*;
 
 pub struct List<A>
 where
   A: ListAdapter,
 {
   state: Entity<ListState<A>>,
+  style: StyleRefinement,
   separator: Option<bool>,
 }
 impl<A> List<A>
@@ -42,6 +38,7 @@ where
   pub fn new(state: &Entity<ListState<A>>) -> Self {
     Self {
       state: state.clone(),
+      style: StyleRefinement::default(),
       separator: None,
     }
   }
@@ -57,25 +54,40 @@ where
   A: 'static + ListAdapter,
 {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    if let Some(separator) = self.separator {
-      self
-        .state
-        .update(cx, |state, _| state.separator = separator);
-    }
+    let (focus_handle, content) = self.state.update(cx, |state, cx| {
+      state.prepare_rows(self.separator.unwrap_or(false), cx);
+
+      let content = if state.adapter.loading(cx) {
+        state
+          .adapter
+          .render_loading(window, cx)
+          .map(IntoElement::into_any_element)
+      } else {
+        Some(
+          state
+            .render_items(state.rows.items_count, state.rows.len(), window, cx)
+            .into_any_element(),
+        )
+      };
+
+      (state.focus_handle.clone(), content)
+    });
 
     div()
+      .key_context(KEY_CONTEXT)
+      .tab_stop(true)
+      .track_focus(&focus_handle)
       .size_full()
       .min_h(0.)
       .flex()
       .flex_col()
-      .map(|this| {
-        this
-          .on_action(window.listener(&self.state, ListState::prev))
-          .on_action(window.listener(&self.state, ListState::next))
-          .on_action(window.listener(&self.state, ListState::cancel))
-          .on_action(window.listener(&self.state, ListState::submit))
-      })
-      .child(self.state)
+      .overflow_hidden()
+      .refine_style(&self.style)
+      .on_action(window.listener(&self.state, ListState::prev))
+      .on_action(window.listener(&self.state, ListState::next))
+      .on_action(window.listener(&self.state, ListState::cancel))
+      .on_action(window.listener(&self.state, ListState::submit))
+      .children(content)
   }
 }
 impl<A> IntoElement for List<A>
@@ -86,6 +98,14 @@ where
 
   fn into_element(self) -> Self::Element {
     Component::new(self)
+  }
+}
+impl<A> StyleableElement for List<A>
+where
+  A: ListAdapter,
+{
+  fn style(&mut self) -> &mut StyleRefinement {
+    &mut self.style
   }
 }
 
@@ -214,7 +234,6 @@ where
   scroll_handle: UniformListScrollHandle,
 
   selected_idx: Option<IndexPath>,
-  separator: bool,
   selectable: bool,
 }
 impl<A> ListState<A>
@@ -228,12 +247,55 @@ where
       rows: Rows::default(),
       scroll_handle: UniformListScrollHandle::new(),
       selected_idx: None,
-      separator: false,
       selectable: true,
     }
   }
 
-  pub fn prepare_rows(&mut self) {
+  pub fn adapter(&self) -> &A {
+    &self.adapter
+  }
+  pub fn adapter_mut(&mut self) -> &mut A {
+    &mut self.adapter
+  }
+
+  pub fn set_selected_idx(
+    &mut self,
+    idx: impl Into<Option<IndexPath>>,
+    cx: &mut Context<Self>,
+  ) {
+    let Some(idx) = idx.into() else {
+      self.clear_selected(cx);
+      return;
+    };
+    if !self.selectable || !self.is_valid_idx(idx) {
+      return;
+    }
+
+    self.selected_idx = Some(idx);
+    self.adapter.set_selected_idx(Some(idx), cx);
+    if let Some(pos) = self.rows.position_of(idx) {
+      self
+        .scroll_handle
+        .scroll_to_item(pos, ScrollAlignment::Nearest);
+    }
+    cx.emit(ListEvent::Select(idx));
+    cx.notify();
+  }
+  pub fn clear_selected(&mut self, cx: &mut Context<Self>) {
+    self.selected_idx = None;
+    self.adapter.set_selected_idx(None, cx);
+    cx.emit(ListEvent::Clear);
+    cx.notify();
+  }
+  pub fn selected_idx(&self) -> Option<IndexPath> {
+    self.selected_idx
+  }
+}
+impl<A> ListState<A>
+where
+  A: 'static + ListAdapter,
+{
+  fn prepare_rows(&mut self, separator: bool, cx: &mut Context<Self>) {
     let sections_count = self.adapter.sections_count();
     let mut entities = Vec::new();
     let mut sections = Vec::with_capacity(sections_count);
@@ -247,16 +309,11 @@ where
         continue;
       }
 
-      let has_header = self.adapter.has_header(section);
-      if self.separator && !entities.is_empty() {
-        let prev_was_footer =
-          matches!(entities.last(), Some(RowEntry::Footer(..)));
-        if prev_was_footer || has_header {
-          entities.push(RowEntry::Separator);
-        }
+      if separator && !entities.is_empty() {
+        entities.push(RowEntry::Separator);
       }
 
-      if has_header {
+      if self.adapter.has_header(section) {
         entities.push(RowEntry::Header(section));
       }
       for row in 0..count {
@@ -275,11 +332,22 @@ where
       items_count,
       sections: Rc::new(sections),
     };
+
+    if let Some(idx) = self.selected_idx
+      && !self.rows.contains(idx)
+    {
+      self.clear_selected(cx);
+    }
+  }
+  fn is_valid_idx(&mut self, idx: IndexPath) -> bool {
+    idx.col == 0
+      && idx.section < self.adapter.sections_count()
+      && idx.row < self.adapter.items_count(idx.section)
   }
 
   fn render_list_item(
     &mut self,
-    idx_path: IndexPath,
+    idx: IndexPath,
     window: &mut Window,
     cx: &mut Context<Self>,
   ) -> impl IntoElement {
@@ -287,10 +355,10 @@ where
       .relative()
       .w_full()
       .overflow_hidden()
-      .children(self.adapter.render_item(idx_path, window, cx))
+      .children(self.adapter.render_item(idx, window, cx))
   }
 
-  pub(crate) fn render_items(
+  fn render_items(
     &mut self,
     items_count: usize,
     entities_count: usize,
@@ -353,12 +421,6 @@ where
   A: ListAdapter,
 {
   #[must_use]
-  pub fn separator(mut self, separator: bool) -> Self {
-    self.separator = separator;
-    self
-  }
-
-  #[must_use]
   pub fn selectable(mut self, selectable: bool) -> Self {
     self.selectable = selectable;
     self
@@ -366,47 +428,26 @@ where
 }
 impl<A> ListState<A>
 where
-  A: ListAdapter,
+  A: 'static + ListAdapter,
 {
-  fn select_item(
-    &mut self,
-    idx_path: IndexPath,
-    window: &mut Window,
-    cx: &mut Context<Self>,
-  ) {
-    if !self.selectable {
-      return;
-    }
-
-    self.selected_idx = Some(idx_path);
-    self.adapter.set_selected_idx(Some(idx_path), cx);
-    if let Some(pos) = self.rows.position_of(idx_path) {
-      self
-        .scroll_handle
-        .scroll_to_item(pos, ScrollAlignment::Nearest);
-    }
-    cx.emit(ListEvent::Select(idx_path));
-    cx.notify();
-  }
-
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn prev(&mut self, _: &Prev, window: &mut Window, cx: &mut Context<Self>) {
+  fn prev(&mut self, _: &Prev, _: &mut Window, cx: &mut Context<Self>) {
     if self.rows.len() == 0 {
       return;
     }
 
     if let Some(prev_idx) = self.rows.prev(self.selected_idx) {
-      self.select_item(prev_idx, window, cx);
+      self.set_selected_idx(prev_idx, cx);
     }
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn next(&mut self, _: &Next, window: &mut Window, cx: &mut Context<Self>) {
+  fn next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
     if self.rows.len() == 0 {
       return;
     }
 
     if let Some(next_idx) = self.rows.next(self.selected_idx) {
-      self.select_item(next_idx, window, cx);
+      self.set_selected_idx(next_idx, cx);
     }
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -416,11 +457,8 @@ where
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    self.selected_idx = None;
-    self.adapter.set_selected_idx(None, cx);
+    self.clear_selected(cx);
     self.adapter.cancel(window, cx);
-    cx.emit(ListEvent::Clear);
-    cx.notify();
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
   fn submit(
@@ -429,13 +467,13 @@ where
     window: &mut Window,
     cx: &mut Context<Self>,
   ) {
-    if self.rows.len() == 0 {
-      return;
-    }
-
     let Some(idx) = self.selected_idx else {
       return;
     };
+    if !self.is_valid_idx(idx) {
+      self.clear_selected(cx);
+      return;
+    }
 
     self.adapter.set_selected_idx(self.selected_idx, cx);
     self.adapter.confirm(window, cx);
@@ -443,7 +481,6 @@ where
     cx.notify();
   }
 }
-
 impl<A> Focusable for ListState<A>
 where
   A: 'static + ListAdapter,
@@ -452,42 +489,9 @@ where
     self.focus_handle.clone()
   }
 }
-impl<A> Render for ListState<A>
-where
-  A: 'static + ListAdapter,
-{
-  fn render(
-    &mut self,
-    window: &mut Window,
-    cx: &mut Context<Self>,
-  ) -> impl IntoElement {
-    self.prepare_rows();
-    let loading = self.adapter.loading(cx);
-
-    let items_count = self.rows.items_count;
-    let entities_count = self.rows.len();
-
-    div()
-      .key_context(KEY_CONTEXT)
-      .tab_stop(true)
-      .track_focus(&self.focus_handle)
-      .size_full()
-      .min_h(0.)
-      .flex()
-      .flex_col()
-      .relative()
-      .overflow_hidden()
-      .when(!loading, |this| {
-        this.child(self.render_items(items_count, entities_count, window, cx))
-      })
-      .when(loading, |this| {
-        this.children(self.adapter.render_loading(window, cx))
-      })
-  }
-}
 
 #[allow(unused)]
-pub trait ListAdapter {
+pub trait ListAdapter: Sized {
   type Item: IntoElement;
 
   fn sections_count(&self) -> usize {
@@ -499,18 +503,15 @@ pub trait ListAdapter {
     &mut self,
     idx_path: Option<IndexPath>,
     cx: &mut Context<ListState<Self>>,
-  ) where
-    Self: Sized;
+  );
 
-  fn confirm(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>)
-  where
-    Self: Sized,
-  {
+  fn confirm(
+    &mut self,
+    window: &mut Window,
+    cx: &mut Context<ListState<Self>>,
+  ) {
   }
-  fn cancel(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>)
-  where
-    Self: Sized,
-  {
+  fn cancel(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
   }
 
   fn loading(&self, cx: &App) -> bool {
@@ -520,22 +521,16 @@ pub trait ListAdapter {
     &mut self,
     window: &mut Window,
     cx: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     None::<AnyElement>
   }
 
   fn render_item(
     &mut self,
-    idx_path: IndexPath,
+    idx: IndexPath,
     window: &mut Window,
     cx: &mut Context<ListState<Self>>,
-  ) -> Option<Self::Item>
-  where
-    Self: Sized,
-  {
+  ) -> Option<Self::Item> {
     None
   }
   fn render_header(
@@ -543,10 +538,7 @@ pub trait ListAdapter {
     section_idx: usize,
     window: &mut Window,
     cx: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     None::<AnyElement>
   }
   fn render_footer(
@@ -554,10 +546,7 @@ pub trait ListAdapter {
     section_idx: usize,
     window: &mut Window,
     cx: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     None::<AnyElement>
   }
 
@@ -565,10 +554,7 @@ pub trait ListAdapter {
     &mut self,
     window: &mut Window,
     cx: &mut Context<ListState<Self>>,
-  ) -> impl IntoElement
-  where
-    Self: Sized,
-  {
+  ) -> impl IntoElement {
     div().child("empty list")
   }
 
@@ -596,9 +582,9 @@ impl Rows {
     self.entities.len()
   }
 
-  fn position_of(&self, path: IndexPath) -> Option<usize> {
+  fn position_of(&self, idx: IndexPath) -> Option<usize> {
     self.entities.iter().position(
-      |row| matches!(row, RowEntry::Entry(idx_path) if *idx_path == path),
+      |row| matches!(row, RowEntry::Entry(idx_path) if *idx_path == idx),
     )
   }
 
@@ -629,6 +615,14 @@ impl Rows {
           .find_map(RowEntry::entry_idx)
       })
       .or_else(|| self.first_entry())
+  }
+
+  fn contains(&self, idx: IndexPath) -> bool {
+    idx.col == 0
+      && self
+        .sections
+        .get(idx.section)
+        .is_some_and(|count| idx.row < *count)
   }
 }
 
