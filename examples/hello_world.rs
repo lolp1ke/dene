@@ -6,7 +6,10 @@ use dene::{
   element::{
     InteractiveElement, IntoElement, ParentElement, Render, StyleableElement,
   },
-  elements::{Input, InputEvent, InputState, div},
+  elements::{
+    div,
+    input::{Input, InputEvent, InputState},
+  },
   entity::Entity,
   focus::{FocusHandle, Focusable},
   window::{Window, WindowOptions},

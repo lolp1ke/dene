@@ -6,7 +6,10 @@ use dene::{
   element::{
     InteractiveElement, IntoElement, ParentElement, Render, StyleableElement,
   },
-  elements::{Input, InputState, UniformList, UniformListScrollHandle, div},
+  elements::{
+    UniformList, UniformListScrollHandle, div,
+    input::{Input, InputState},
+  },
   entity::Entity,
   focus::FocusHandle,
   window::{Window, WindowOptions},

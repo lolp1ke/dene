@@ -10,8 +10,8 @@ use dene::{
     StyleableElement as _,
   },
   elements::{
-    IndexPath, List, ListAdapter, ListEvent, ListItem, ListItemState,
-    ListState, div,
+    IndexPath, div,
+    list::{List, ListAdapter, ListEvent, ListItem, ListItemState, ListState},
   },
   entity::Entity,
   window::{Window, WindowOptions},

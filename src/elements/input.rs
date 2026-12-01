@@ -9,41 +9,36 @@ use crate::{
   App, AppContext, Context, Element, ElementExt, Entity, EventDispatcher,
   FocusHandle, Focusable, InputHandler, InteractiveElement, IntoElement,
   Keybind, Keystroke, ParentElement, Refine, RenderOnce, ScrollHandle,
-  StyleRefinement, StyleableElement, Task, Window, div, get_terminal,
+  StyleRefinement, StyleableElement, Task, Window, actions, div, get_terminal,
 };
 
-mod actions {
-  use crate::actions;
-
-  actions! {
-    "input",
-    [
-      Delete,
-      DeleteTillLineStart,
-      DeleteTillLineEnd,
-      DeleteTillWordStart,
-      SelectAll,
-      SelectTillLineStart,
-      SelectTillLineEnd,
-      SelectTillWordStart,
-      SelectTillWordEnd,
-      Copy,
-      Cut,
-      Paste,
-      Undo,
-      Redo,
-      Left,
-      Right,
-      Up,
-      Down,
-      Home,
-      End,
-      Submit,
-      Cancel,
-    ]
-  }
+actions! {
+  "input",
+  [
+    Delete,
+    DeleteTillLineStart,
+    DeleteTillLineEnd,
+    DeleteTillWordStart,
+    SelectAll,
+    SelectTillLineStart,
+    SelectTillLineEnd,
+    SelectTillWordStart,
+    SelectTillWordEnd,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Submit,
+    Cancel,
+  ]
 }
-use actions::*;
 
 const SAFE_MARGIN: usize = 3;
 
