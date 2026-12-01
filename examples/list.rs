@@ -6,11 +6,12 @@ use dene::{
   app::{App, AppContext, Application, Context},
   color::rgb,
   element::{
-    Component, Confirmable, ElementExt, IntoElement, ParentElement, Render,
-    RenderOnce, Selectable, StyleableElement,
+    ElementExt as _, IntoElement, ParentElement as _, Render, RenderOnce,
+    StyleableElement as _,
   },
   elements::{
-    IndexPath, List, ListAdapter, ListEvent, ListItem, ListState, div,
+    IndexPath, List, ListAdapter, ListEvent, ListItem, ListItemState,
+    ListState, div,
   },
   entity::Entity,
   window::{Window, WindowOptions},
@@ -34,7 +35,42 @@ impl ListExample {
   fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     let this = cx.entity();
     let list_state = cx.new_entity(|cx| {
-      ListState::new(TitlesListAdapter::sample(), window, cx).selectable(true)
+      ListState::new(
+        TitlesListAdapter {
+          sections: vec![
+            Section {
+              category: Category::Series,
+              titles: vec![
+                Title::new("breaking bad", "vince gilligan", 9.5),
+                Title::new("andor", "tony gilroy", 8.6),
+                Title::new("severance", "dan erickson", 8.7),
+                Title::new("the wire", "david simon", 9.3),
+              ],
+            },
+            Section {
+              category: Category::Film,
+              titles: vec![
+                Title::new("spirited away", "hayao miyazaki", 8.6),
+                Title::new("parasite", "bong joon-ho", 8.5),
+                Title::new("dune: part two", "denis villeneuve", 8.5),
+                Title::new("blade runner 2049", "denis villeneuve", 8.0),
+              ],
+            },
+            Section {
+              category: Category::Manga,
+              titles: vec![
+                Title::new("one piece", "eiichiro oda", 10.0),
+                Title::new("berserk", "kentaro miura", 9.5),
+                Title::new("vagabond", "takehiko inoue", 9.2),
+                Title::new("monster", "naoki urasawa", 9.1),
+                Title::new("vinland saga", "makoto yukimura", 9.0),
+              ],
+            },
+          ],
+        },
+        window,
+        cx,
+      )
     });
 
     cx.on_event(&list_state, move |_, event: &ListEvent, cx| {
@@ -129,24 +165,27 @@ impl Section {
   }
 }
 
+#[derive(IntoElement)]
 struct TitleListItem {
   base: ListItem,
+  state: ListItemState,
   title: Rc<Title>,
 }
 impl TitleListItem {
-  fn new(title: Rc<Title>, selected: bool, confirmed: bool) -> Self {
+  fn new(title: Rc<Title>, state: ListItemState) -> Self {
     Self {
-      base: ListItem::new().selected(selected).confirmed(confirmed),
+      base: ListItem::new(),
+      state,
       title,
     }
   }
 }
 impl RenderOnce for TitleListItem {
   fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-    let selected = self.base.is_selected();
-    let confirmed = self.base.is_confirmed();
-    let prefix = if selected { "> " } else { "  " };
-    let badge = if confirmed { " [confirmed]" } else { "" };
+    let selected = self.state.selected;
+    let confirmed = self.state.confirmed;
+    let prefix = if selected { ">" } else { "" };
+    let badge = if confirmed { "[x]" } else { "" };
 
     self
       .base
@@ -162,65 +201,16 @@ impl RenderOnce for TitleListItem {
           .justify_between()
           .px(1.)
           .child(format!(
-            "{}{} by {}{}",
-            prefix, self.title.name, self.title.author, badge,
+            "{} {} by {} {}",
+            prefix, self.title.name, self.title.author, badge
           ))
           .child(format!("* {:.1}", self.title.rating)),
       )
   }
 }
-impl IntoElement for TitleListItem {
-  type Element = Component<Self>;
-
-  fn into_element(self) -> Self::Element {
-    Component::new(self)
-  }
-}
 
 struct TitlesListAdapter {
   sections: Vec<Section>,
-  selected_idx: Option<IndexPath>,
-  confirmed_idx: Option<IndexPath>,
-  loading: bool,
-}
-impl TitlesListAdapter {
-  fn sample() -> Self {
-    Self {
-      sections: vec![
-        Section {
-          category: Category::Series,
-          titles: vec![
-            Title::new("breaking bad", "vince gilligan", 9.5),
-            Title::new("andor", "tony gilroy", 8.6),
-            Title::new("severance", "dan erickson", 8.7),
-            Title::new("the wire", "david simon", 9.3),
-          ],
-        },
-        Section {
-          category: Category::Film,
-          titles: vec![
-            Title::new("spirited away", "hayao miyazaki", 8.6),
-            Title::new("parasite", "bong joon-ho", 8.5),
-            Title::new("dune: part two", "denis villeneuve", 8.5),
-            Title::new("blade runner 2049", "denis villeneuve", 8.0),
-          ],
-        },
-        Section {
-          category: Category::Manga,
-          titles: vec![
-            Title::new("one piece", "eiichiro oda", 10.0),
-            Title::new("berserk", "kentaro miura", 9.5),
-            Title::new("vagabond", "takehiko inoue", 9.2),
-            Title::new("monster", "naoki urasawa", 9.1),
-            Title::new("vinland saga", "makoto yukimura", 9.0),
-          ],
-        },
-      ],
-      selected_idx: None,
-      confirmed_idx: None,
-      loading: false,
-    }
-  }
 }
 impl ListAdapter for TitlesListAdapter {
   type Item = TitleListItem;
@@ -236,38 +226,11 @@ impl ListAdapter for TitlesListAdapter {
       .map_or(0, |section| section.titles.len())
   }
 
-  fn set_selected_idx(
-    &mut self,
-    idx_path: Option<IndexPath>,
-    cx: &mut Context<ListState<Self>>,
-  ) {
-    self.selected_idx = idx_path;
-    cx.notify();
-  }
-
-  fn confirm(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) {
-    self.confirmed_idx = self.selected_idx;
-    cx.notify();
-  }
-
-  fn cancel(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) {
-    self.selected_idx = None;
-    self.confirmed_idx = None;
-    cx.notify();
-  }
-
-  fn loading(&self, _: &App) -> bool {
-    self.loading
-  }
-
   fn render_loading(
     &mut self,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     Some(
       div()
         .size_full()
@@ -281,19 +244,13 @@ impl ListAdapter for TitlesListAdapter {
   fn render_item(
     &mut self,
     idx: IndexPath,
+    item_state: ListItemState,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
-  ) -> Option<Self::Item>
-  where
-    Self: Sized,
-  {
-    let selected = self.selected_idx.is_some_and(|current| current.eq_row(idx));
-    let confirmed = self
-      .confirmed_idx
-      .is_some_and(|current| current.eq_row(idx));
+  ) -> Option<Self::Item> {
     let title = self.sections.get(idx.section)?.titles.get(idx.row)?;
 
-    Some(TitleListItem::new(title.clone(), selected, confirmed))
+    Some(TitleListItem::new(title.clone(), item_state))
   }
 
   fn render_header(
@@ -301,10 +258,7 @@ impl ListAdapter for TitlesListAdapter {
     section_idx: usize,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     let section = self.sections.get(section_idx)?;
 
     Some(
@@ -321,10 +275,7 @@ impl ListAdapter for TitlesListAdapter {
     section_idx: usize,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
-  ) -> Option<impl IntoElement>
-  where
-    Self: Sized,
-  {
+  ) -> Option<impl IntoElement> {
     let section = self.sections.get(section_idx)?;
 
     Some(div().w_full().px(1.).bg(rgb(0x1f2330)).child(format!(
@@ -338,10 +289,7 @@ impl ListAdapter for TitlesListAdapter {
     &mut self,
     _: &mut Window,
     _: &mut Context<ListState<Self>>,
-  ) -> impl IntoElement
-  where
-    Self: Sized,
-  {
+  ) -> impl IntoElement {
     div()
       .size_full()
       .flex()

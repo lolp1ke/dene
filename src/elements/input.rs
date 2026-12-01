@@ -6,11 +6,10 @@ use ropey::Rope;
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
-  App, AppContext, Component, Context, Element, ElementExt, Entity,
-  EventDispatcher, FocusHandle, Focusable, InputHandler, InteractiveElement,
-  IntoElement, Keybind, Keystroke, ParentElement, Refine, RenderOnce,
-  ScrollHandle, StyleRefinement, StyleableElement, Task, Window, div,
-  get_terminal,
+  App, AppContext, Context, Element, ElementExt, Entity, EventDispatcher,
+  FocusHandle, Focusable, InputHandler, InteractiveElement, IntoElement,
+  Keybind, Keystroke, ParentElement, Refine, RenderOnce, ScrollHandle,
+  StyleRefinement, StyleableElement, Task, Window, div, get_terminal,
 };
 
 mod actions {
@@ -49,6 +48,7 @@ use actions::*;
 const SAFE_MARGIN: usize = 3;
 
 #[derive(Debug)]
+#[derive(IntoElement)]
 pub struct Input {
   state: Entity<InputState>,
   style: StyleRefinement,
@@ -118,13 +118,6 @@ impl RenderOnce for Input {
             }],
           }),
       )
-  }
-}
-impl IntoElement for Input {
-  type Element = Component<Self>;
-
-  fn into_element(self) -> Self::Element {
-    Component::new(self)
   }
 }
 impl StyleableElement for Input {

@@ -2,7 +2,7 @@
 
 #[derive(Debug)]
 #[derive(Clone, Copy)]
-#[derive(PartialEq)]
+#[derive(PartialEq, Eq)]
 #[derive(Default)]
 pub struct IndexPath {
   pub section: usize,

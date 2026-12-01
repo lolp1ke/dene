@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+extern crate self as dene;
 
 pub(crate) mod action;
 pub mod app;
