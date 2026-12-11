@@ -17,8 +17,11 @@ pub struct AsyncApp {
   pub(crate) foreground_executor: ForegroundExecutor,
 }
 impl AsyncApp {
+  /// # Panics
+  ///
+  /// panics when app already closed
   #[must_use]
-  pub(crate) fn app(&self) -> Rc<RefCell<App>> {
+  pub fn app(&self) -> Rc<RefCell<App>> {
     self.app.upgrade().expect("app is already been dropped")
   }
 

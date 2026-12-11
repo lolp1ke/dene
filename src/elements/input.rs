@@ -178,7 +178,10 @@ impl InputState {
     }
   }
 
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
     if self.text.len_chars() > 0 && self.cursor_pos > 0 {
       self.cursor_pos -= 1;
@@ -187,7 +190,11 @@ impl InputState {
       cx.notify();
     }
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn move_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
     if self.cursor_pos > 0 {
       self.cursor_pos -= 1;
@@ -195,7 +202,11 @@ impl InputState {
       cx.notify();
     }
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn move_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
     if self.cursor_pos < self.text.len_chars() {
       self.cursor_pos += 1;
@@ -203,7 +214,11 @@ impl InputState {
       cx.notify();
     }
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn move_up(&mut self, _: &Up, _: &mut Window, _: &mut Context<Self>) {
     if matches!(self.mode, InputMode::SingleLine) {
       return;
@@ -211,7 +226,11 @@ impl InputState {
 
     todo!();
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn move_down(&mut self, _: &Down, _: &mut Window, _: &mut Context<Self>) {
     if matches!(self.mode, InputMode::SingleLine) {
       return;
@@ -219,7 +238,11 @@ impl InputState {
 
     todo!();
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
     if matches!(self.mode, InputMode::MultiLine) {
       todo!("insert new line");
@@ -227,7 +250,11 @@ impl InputState {
 
     cx.emit(InputEvent::Submit(self.text.to_string()));
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
     if self.selection.take().is_some() {
       cx.notify();

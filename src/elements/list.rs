@@ -405,7 +405,10 @@ impl<A> ListState<A>
 where
   A: 'static + ListAdapter,
 {
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn prev(&mut self, _: &Prev, _: &mut Window, cx: &mut Context<Self>) {
     if self.rows.len == 0 {
       return;
@@ -418,7 +421,11 @@ where
       self.set_selected_idx(prev_idx, cx);
     }
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
     if self.rows.len == 0 {
       return;
@@ -431,7 +438,11 @@ where
       self.set_selected_idx(next_idx, cx);
     }
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn cancel(
     &mut self,
     _: &Cancel,
@@ -441,7 +452,11 @@ where
     self.clear_selected(cx);
     self.adapter.cancel(window, cx);
   }
-  #[allow(clippy::trivially_copy_pass_by_ref)]
+
+  #[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "action listener signature"
+  )]
   fn submit(
     &mut self,
     _: &Submit,
