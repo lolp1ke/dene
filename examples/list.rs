@@ -3,7 +3,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use dene::{
-  app::{App, AppContext, Application, Context},
+  app::{App, AppContext as _, Application, Context},
   color::rgb,
   element::{
     ElementExt as _, IntoElement, ParentElement as _, Render, RenderOnce,
