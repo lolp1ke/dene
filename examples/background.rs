@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dene::{
-  app::{AppContext, Application, Context},
+  app::{AppContext as _, Application, Context},
   color::rgb,
   element::{
-    InteractiveElement, IntoElement, ParentElement, Render, StyleableElement,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StyleableElement as _,
   },
   elements::{
     UniformList, UniformListScrollHandle, div,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dene::{
-  app::{AppContext, Application, Context},
-  element::{IntoElement, ParentElement, Render, StyleableElement},
+  app::{AppContext as _, Application, Context},
+  element::{IntoElement, ParentElement as _, Render, StyleableElement as _},
   elements::{
     Axis, ScrollAlignment, UniformList, UniformListScrollHandle, div,
   },

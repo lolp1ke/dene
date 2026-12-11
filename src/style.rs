@@ -19,6 +19,7 @@ pub trait IsEmpty {
   fn is_empty(&self) -> bool;
 }
 
+#[rust_analyzer::prefer_underscore_import]
 pub trait Refine: Sized {
   type Refinement;
 

@@ -8,8 +8,8 @@ use taffy::{AvailableSpace, Dimension};
 pub use crate::geometry::Axis;
 use crate::{
   AnyElement, App, Context, DispatchPhase, Div, Element, Entity, Hitbox,
-  IntoElement, ParentElement, Rect, ScrollWheelEvent, StyleRefinement,
-  StyleableElement, Window, div, get_terminal,
+  IntoElement, Modifiers, ParentElement as _, Rect, ScrollWheelEvent,
+  StyleRefinement, StyleableElement, Window, div, get_terminal,
 };
 
 type RenderItemsFn = Box<
@@ -416,9 +416,22 @@ impl Element for UniformList {
       bounds: get_terminal().read().visible_bounds(viewport),
     };
     let handle = self.scroll_handle.clone();
+    let axis = self.axis;
     window.on_mouse_event(
       move |event: &ScrollWheelEvent, phase, window, cx| {
+        let matches_axis = match axis {
+          Axis::Vertical => {
+            event.axis == Axis::Vertical
+              && !event.modifiers.contains(Modifiers::SHIFT)
+          }
+          Axis::Horizontal => {
+            event.axis == Axis::Horizontal
+              || (event.axis == Axis::Vertical
+                && event.modifiers.contains(Modifiers::SHIFT))
+          }
+        };
         if matches!(phase, DispatchPhase::Bubble)
+          && matches_axis
           && hitbox.contains(event.pos)
           && handle.0.borrow_mut().scroll(event.scroll_delta)
         {

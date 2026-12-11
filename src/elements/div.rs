@@ -4,8 +4,8 @@ use smallvec::SmallVec;
 
 use crate::{
   AnyElement, App, Element, Hitbox, InteractiveElement, Interactivity,
-  IntoElement, ParentElement, Pos, Rect, Refine, Size, Style, StyleRefinement,
-  StyleableElement, Window, get_terminal,
+  IntoElement, ParentElement, Pos, Rect, Refine as _, Size, Style,
+  StyleRefinement, StyleableElement, Window, get_terminal,
 };
 
 #[doc(hidden)]

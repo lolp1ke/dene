@@ -6,10 +6,11 @@ use ropey::Rope;
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
-  App, AppContext, Context, Element, ElementExt, Entity, EventDispatcher,
-  FocusHandle, Focusable, InputHandler, InteractiveElement, IntoElement,
-  Keybind, Keystroke, ParentElement, Refine, RenderOnce, ScrollHandle,
-  StyleRefinement, StyleableElement, Task, Window, actions, div, get_terminal,
+  App, AppContext as _, Context, Element, ElementExt as _, Entity,
+  EventDispatcher, FocusHandle, Focusable, InputHandler,
+  InteractiveElement as _, IntoElement, Keybind, Keystroke, ParentElement as _,
+  Refine as _, RenderOnce, ScrollHandle, StyleRefinement, StyleableElement,
+  Task, Window, actions, div, get_terminal,
 };
 
 actions! {

@@ -8,13 +8,14 @@ use std::{
 };
 
 use tracing::level_filters::LevelFilter;
-use tracing_subscriber::{EnvFilter, Layer};
+use tracing_subscriber::{EnvFilter, Layer as _};
 
 const LOG_FIFO: &str = "/tmp/dene/log";
 
 pub(crate) fn init_tracing() {
-  use tracing_subscriber::layer::SubscriberExt as _;
-  use tracing_subscriber::util::SubscriberInitExt as _;
+  use tracing_subscriber::{
+    layer::SubscriberExt as _, util::SubscriberInitExt as _,
+  };
 
   if !Path::new(LOG_FIFO).exists()
     && let Err(err) = Command::new("mkfifo")

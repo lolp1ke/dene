@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-  io::{Stdout, Write, stdout},
+  io::{Stdout, Write as _, stdout},
   sync::{Arc, OnceLock},
 };
 
 use crossterm::{cursor, event, execute, queue, style, terminal};
 use parking_lot::RwLock;
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::{Color, Rect, Rgb};
 

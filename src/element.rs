@@ -9,14 +9,14 @@ use std::{
   sync::Arc,
 };
 
+pub use dene_macros::IntoElement;
+
 use crate::{
   Action, App, Context, DispatchNodeId, DispatchPhase, FocusHandle, FocusNext,
   FocusPrev, Hitbox, KeyDownEvent, KeyUpEvent, MouseButton,
-  MouseButtonDownEvent, MouseButtonUpEvent, Pos, Rect, Refine, Rgb,
+  MouseButtonDownEvent, MouseButtonUpEvent, Pos, Rect, Refine as _, Rgb,
   ScrollHandle, ScrollWheelEvent, StyleRefinement, Window,
 };
-
-pub use dene_macros::IntoElement;
 
 pub trait Render: 'static + Sized {
   fn render(
@@ -137,6 +137,7 @@ pub trait Element: 'static + IntoElement {
     AnyElement(Box::new(DrawableObject::new(self)))
   }
 }
+#[rust_analyzer::prefer_underscore_import]
 pub trait ParentElement {
   fn extend<Iter>(&mut self, children: Iter)
   where
@@ -622,6 +623,8 @@ impl Interactivity {
     ));
   }
 }
+
+#[rust_analyzer::prefer_underscore_import]
 pub trait InteractiveElement: Sized {
   fn interactivity(&mut self) -> &mut Interactivity;
 
@@ -1408,6 +1411,7 @@ impl StyleableElement for StyleRefinement {
   }
 }
 
+#[rust_analyzer::prefer_underscore_import]
 pub trait ElementExt {
   fn map<F, U>(self, f: F) -> U
   where

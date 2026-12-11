@@ -2,15 +2,15 @@
 
 use std::rc::Rc;
 
+use smallvec::SmallVec;
+
 use crate::{
   AnyElement, App, Context, ElementExt as _, Empty, Entity, EventDispatcher,
-  FocusHandle, Focusable, IndexPath, InteractiveElement, IntoElement, Keybind,
-  Keystroke, ParentElement, RenderOnce, ScrollAlignment, StyleRefinement,
-  StyleableElement, UniformListScrollHandle, Window, actions, div,
-  uniform_list,
+  FocusHandle, Focusable, IndexPath, InteractiveElement as _, IntoElement,
+  Keybind, Keystroke, ParentElement, RenderOnce, ScrollAlignment,
+  StyleRefinement, StyleableElement, UniformListScrollHandle, Window, actions,
+  div, uniform_list,
 };
-
-use smallvec::SmallVec;
 
 actions! {
   "list",

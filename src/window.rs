@@ -13,7 +13,7 @@ use taffy::AvailableSpace;
 use crate::{
   Action, AnyView, App, AppContext, Context, DispatchKeystrokeResult,
   DispatchNodeId, DispatchPhase, DispatchTree, Entity, FocusHandle, FocusId,
-  FocusTabStopMap, InputHandler, IntoElement, KeyDownEvent, KeyboardEvent,
+  FocusTabStopMap, InputHandler, IntoElement as _, KeyDownEvent, KeyboardEvent,
   Keystroke, LayoutEngine, Modifiers, MouseEvent, NoAction, Pos, Rect,
   get_terminal,
 };
