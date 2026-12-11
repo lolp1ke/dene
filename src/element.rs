@@ -371,12 +371,10 @@ type ScrollWheelListener = Box<
   dyn 'static + Fn(&ScrollWheelEvent, DispatchPhase, &mut Window, &mut App),
 >;
 type MouseButtonDownListener = Box<
-  dyn 'static
-    + Fn(&MouseButtonDownEvent, DispatchPhase, &Hitbox, &mut Window, &mut App),
+  dyn 'static + Fn(&MouseButtonDownEvent, DispatchPhase, &mut Window, &mut App),
 >;
 type MouseButtonUpListener = Box<
-  dyn 'static
-    + Fn(&MouseButtonUpEvent, DispatchPhase, &Hitbox, &mut Window, &mut App),
+  dyn 'static + Fn(&MouseButtonUpEvent, DispatchPhase, &mut Window, &mut App),
 >;
 type KeyDownListener =
   Box<dyn 'static + Fn(&KeyDownEvent, DispatchPhase, &mut Window, &mut App)>;
@@ -430,30 +428,28 @@ impl Interactivity {
 
     for listener in scroll_wheel_listeners {
       let hitbox = hitbox.clone();
-      window.on_mouse_event(
-        move |event: &ScrollWheelEvent, phase, window, cx| {
-          if hitbox.contains(event.pos) {
-            (listener)(event, phase, window, cx);
-          }
-        },
-      );
+      window.on_scroll_wheel(move |event, phase, window, cx| {
+        if hitbox.contains(event.pos) {
+          (listener)(event, phase, window, cx);
+        }
+      });
     }
 
     for listener in mouse_button_down_listeners {
       let hitbox = hitbox.clone();
-      window.on_mouse_event(
-        move |event: &MouseButtonDownEvent, phase, window, cx| {
-          (listener)(event, phase, &hitbox, window, cx);
-        },
-      );
+      window.on_mouse_button_down(move |event, phase, window, cx| {
+        if hitbox.contains(event.pos) {
+          (listener)(event, phase, window, cx);
+        }
+      });
     }
     for listener in mouse_button_up_listeners {
       let hitbox = hitbox.clone();
-      window.on_mouse_event(
-        move |event: &MouseButtonUpEvent, phase, window, cx| {
-          (listener)(event, phase, &hitbox, window, cx);
-        },
-      );
+      window.on_mouse_button_up(move |event, phase, window, cx| {
+        if hitbox.contains(event.pos) {
+          (listener)(event, phase, window, cx);
+        }
+      });
     }
   }
   pub(crate) fn apply_keyboard_listeners(&mut self, window: &mut Window) {
@@ -462,10 +458,10 @@ impl Interactivity {
     let action_listeners = mem::take(&mut self.action_listeners);
 
     for listener in key_down_listeners {
-      window.on_key_event(listener);
+      window.on_key_down(listener);
     }
     for listener in key_up_listeners {
-      window.on_key_event(listener);
+      window.on_key_up(listener);
     }
     for (action_ty_id, listener) in action_listeners {
       window.on_action(action_ty_id, listener);
@@ -499,11 +495,8 @@ impl Interactivity {
     F: 'static + Fn(&MouseButtonDownEvent, &mut Window, &mut App),
   {
     self.mouse_button_down_listeners.push(Box::new(
-      move |event, phase, hitbox, window, cx| {
-        if matches!(phase, DispatchPhase::Bubble)
-          && event.button == button
-          && hitbox.is_hovered(window)
-        {
+      move |event, phase, window, cx| {
+        if matches!(phase, DispatchPhase::Bubble) && event.button == button {
           (listener)(event, window, cx);
         }
       },
@@ -517,11 +510,8 @@ impl Interactivity {
     F: 'static + Fn(&MouseButtonDownEvent, &mut Window, &mut App),
   {
     self.mouse_button_down_listeners.push(Box::new(
-      move |event, phase, hitbox, window, cx| {
-        if matches!(phase, DispatchPhase::Capture)
-          && event.button == button
-          && hitbox.is_hovered(window)
-        {
+      move |event, phase, window, cx| {
+        if matches!(phase, DispatchPhase::Capture) && event.button == button {
           (listener)(event, window, cx);
         }
       },
@@ -532,11 +522,8 @@ impl Interactivity {
     F: 'static + Fn(&MouseButtonUpEvent, &mut Window, &mut App),
   {
     self.mouse_button_up_listeners.push(Box::new(
-      move |event, phase, hitbox, window, cx| {
-        if matches!(phase, DispatchPhase::Bubble)
-          && event.button == button
-          && hitbox.is_hovered(window)
-        {
+      move |event, phase, window, cx| {
+        if matches!(phase, DispatchPhase::Bubble) && event.button == button {
           (listener)(event, window, cx);
         }
       },
@@ -547,11 +534,8 @@ impl Interactivity {
     F: 'static + Fn(&MouseButtonUpEvent, &mut Window, &mut App),
   {
     self.mouse_button_up_listeners.push(Box::new(
-      move |event, phase, hitbox, window, cx| {
-        if matches!(phase, DispatchPhase::Capture)
-          && event.button == button
-          && hitbox.is_hovered(window)
-        {
+      move |event, phase, window, cx| {
+        if matches!(phase, DispatchPhase::Capture) && event.button == button {
           (listener)(event, window, cx);
         }
       },

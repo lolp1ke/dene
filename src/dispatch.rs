@@ -12,8 +12,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::{
-  Action, ActionRegistry, App, FocusId, Keybinds, Keystroke, Window,
-  is_ident_char, remove_whitespace,
+  Action, ActionRegistry, App, FocusId, KeyDownEvent, KeyUpEvent, Keybinds,
+  Keystroke, Window, is_ident_char, remove_whitespace,
 };
 
 #[derive(Debug)]
@@ -158,8 +158,11 @@ impl DispatchTree {
     self.focusable_node_ids.get(&focus_id).copied()
   }
 
-  pub(crate) fn on_key_event(&mut self, listener: KeyListener) {
-    self.active_node().key_listeners.push(listener);
+  pub(crate) fn on_key_down(&mut self, listener: KeyListener<KeyDownEvent>) {
+    self.active_node().key_down_listeners.push(listener);
+  }
+  pub(crate) fn on_key_up(&mut self, listener: KeyListener<KeyUpEvent>) {
+    self.active_node().key_up_listeners.push(listener);
   }
   pub(crate) fn on_action(
     &mut self,
@@ -217,7 +220,8 @@ impl DispatchTree {
   }
 }
 
-type KeyListener = Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
+pub(crate) type KeyListener<E> =
+  Rc<dyn Fn(&E, DispatchPhase, &mut Window, &mut App)>;
 type ActionListener =
   Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
 #[derive(derive_more::Debug)]
@@ -228,7 +232,9 @@ pub(crate) struct DispatchNode {
   context: Option<DispatchContext>,
 
   #[debug(skip)]
-  pub(crate) key_listeners: Vec<KeyListener>,
+  pub(crate) key_down_listeners: Vec<KeyListener<KeyDownEvent>>,
+  #[debug(skip)]
+  pub(crate) key_up_listeners: Vec<KeyListener<KeyUpEvent>>,
   #[debug(skip)]
   pub(crate) action_listeners: Vec<(TypeId, ActionListener)>,
 }

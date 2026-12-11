@@ -9,7 +9,7 @@ pub mod element;
 pub mod elements;
 pub mod entity;
 pub mod event;
-pub(crate) mod executor;
+pub mod executor;
 pub mod focus;
 pub mod geometry;
 pub mod global;

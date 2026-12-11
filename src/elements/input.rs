@@ -448,7 +448,7 @@ const KEY_CONTEXT: &str = "input";
 pub(crate) fn init(cx: &mut App) {
   let key_context = Some(KEY_CONTEXT);
   cx.bind_keys([
-    Keybind::new(Delete, [Keystroke::parse("delete")], key_context),
+    Keybind::new(Delete, [Keystroke::parse("backspace")], key_context),
     Keybind::new(Left, [Keystroke::parse("left")], key_context),
     Keybind::new(Right, [Keystroke::parse("right")], key_context),
     Keybind::new(Up, [Keystroke::parse("up")], key_context),

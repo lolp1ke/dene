@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{rc::Rc, sync::Arc};
+use std::{fmt, rc::Rc, sync::Arc};
 
 use anyhow::Context as _;
 use smallvec::SmallVec;
@@ -287,23 +287,110 @@ impl Keystroke {
     })
   }
 }
+impl TryFrom<crossterm::event::KeyEvent> for Keystroke {
+  type Error = UnsupportedKeyEvent;
+
+  fn try_from(value: crossterm::event::KeyEvent) -> Result<Self, Self::Error> {
+    use crossterm::event::KeyCode;
+
+    let mut modifiers = Modifiers::from(value.modifiers);
+    let (key, key_char) = match value.code {
+      KeyCode::Backspace => (Arc::from("backspace"), None),
+      KeyCode::Delete => (Arc::from("delete"), None),
+      KeyCode::Enter => (Arc::from("return"), None),
+      KeyCode::Esc => (Arc::from("esc"), None),
+      KeyCode::Left => (Arc::from("left"), None),
+      KeyCode::Right => (Arc::from("right"), None),
+      KeyCode::Up => (Arc::from("up"), None),
+      KeyCode::Down => (Arc::from("down"), None),
+      KeyCode::Home => (Arc::from("home"), None),
+      KeyCode::End => (Arc::from("end"), None),
+      KeyCode::PageUp => (Arc::from("pageup"), None),
+      KeyCode::PageDown => (Arc::from("pagedown"), None),
+      KeyCode::Insert => (Arc::from("insert"), None),
+      KeyCode::Tab => (Arc::from("tab"), None),
+      KeyCode::BackTab => {
+        modifiers |= Modifiers::SHIFT;
+        (Arc::from("tab"), None)
+      }
+      KeyCode::F(n) => (Arc::from(format!("f{}", n)), None),
+      KeyCode::Char(ch) if ch.is_control() => return Err(UnsupportedKeyEvent),
+      KeyCode::Char(ch) => {
+        if ch.is_ascii_uppercase() {
+          modifiers |= Modifiers::SHIFT;
+          (char_to_arc(ch.to_ascii_lowercase()), Some(char_to_arc(ch)))
+        } else if ch.is_ascii_lowercase() {
+          let key = char_to_arc(ch);
+          let key_char = if modifiers.contains(Modifiers::SHIFT) {
+            char_to_arc(ch.to_ascii_uppercase())
+          } else {
+            key.clone()
+          };
+          (key, Some(key_char))
+        } else if ch.is_uppercase() {
+          modifiers |= Modifiers::SHIFT;
+          (
+            Arc::from(ch.to_lowercase().to_string()),
+            Some(char_to_arc(ch)),
+          )
+        } else if ch.is_lowercase() && modifiers.contains(Modifiers::SHIFT) {
+          (
+            char_to_arc(ch),
+            Some(Arc::from(ch.to_uppercase().to_string())),
+          )
+        } else {
+          let key = char_to_arc(ch);
+          (key.clone(), Some(key))
+        }
+      }
+      KeyCode::Null
+      | KeyCode::CapsLock
+      | KeyCode::ScrollLock
+      | KeyCode::NumLock
+      | KeyCode::PrintScreen
+      | KeyCode::Pause
+      | KeyCode::Menu
+      | KeyCode::KeypadBegin
+      | KeyCode::Media(_)
+      | KeyCode::Modifier(_) => return Err(UnsupportedKeyEvent),
+    };
+
+    Ok(Self {
+      modifiers,
+      key,
+      key_char,
+    })
+  }
+}
+
+/// key event cannot be represented as a keystroke.
+#[derive(Debug)]
+#[derive(Clone, Copy)]
+#[derive(PartialEq, Eq)]
+pub struct UnsupportedKeyEvent;
+impl fmt::Display for UnsupportedKeyEvent {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("unsupported key event")
+  }
+}
+impl std::error::Error for UnsupportedKeyEvent {}
 
 bitflags::bitflags! {
   #[derive(Debug)]
   #[derive(Clone, Copy)]
-  #[derive(PartialEq)]
+  #[derive(PartialEq, Eq)]
+  #[derive(Default)]
   pub struct Modifiers: u32 {
-    const NONE = 1 << 0;
-    const SHIFT = 1 << 1;
-    const CONTROL = 1 << 2;
-    const ALT = 1 << 3;
-    const META = 1 << 4;
+    const SHIFT = 1 << 0;
+    const CONTROL = 1 << 1;
+    const ALT = 1 << 2;
+    const META = 1 << 3;
   }
 }
 impl From<crossterm::event::KeyModifiers> for Modifiers {
   fn from(value: crossterm::event::KeyModifiers) -> Self {
     use crossterm::event::KeyModifiers;
-    let mut this = Self::NONE;
+    let mut this = Self::empty();
     if value.intersects(KeyModifiers::SHIFT) {
       this |= Self::SHIFT;
     }
@@ -320,6 +407,11 @@ impl From<crossterm::event::KeyModifiers> for Modifiers {
     }
     this
   }
+}
+
+fn char_to_arc(ch: char) -> Arc<str> {
+  let mut buf = [0u8; 4];
+  Arc::from(ch.encode_utf8(&mut buf) as &str)
 }
 
 const PRECENDENCE_OR: u32 = 2;

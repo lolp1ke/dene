@@ -4,10 +4,10 @@
 #[derive(Clone, Copy)]
 #[derive(Default)]
 pub struct Rect {
-  pub(crate) x: u16,
-  pub(crate) y: u16,
-  pub(crate) width: u16,
-  pub(crate) height: u16,
+  pub x: u16,
+  pub y: u16,
+  pub width: u16,
+  pub height: u16,
 }
 impl Rect {
   pub(crate) fn as_size(self) -> Size {
@@ -35,8 +35,8 @@ impl Rect {
 #[derive(PartialEq)]
 #[derive(Default)]
 pub struct Size {
-  pub(crate) width: u16,
-  pub(crate) height: u16,
+  pub width: u16,
+  pub height: u16,
 }
 
 #[derive(Debug)]
@@ -54,8 +54,8 @@ pub struct Size {
   derive_more::DivAssign
 )]
 pub struct Pos {
-  pub(crate) x: u16,
-  pub(crate) y: u16,
+  pub x: u16,
+  pub y: u16,
 }
 impl Pos {
   pub(crate) fn min(self, other: Self) -> Self {

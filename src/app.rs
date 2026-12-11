@@ -4,7 +4,6 @@ use std::{
   any::{Any, TypeId},
   cell::RefCell,
   collections::{HashMap, VecDeque},
-  fmt::Write as _,
   rc::{self, Rc},
   sync::{
     Arc,
@@ -26,12 +25,12 @@ use tokio::{
 
 use crate::{
   Action, ActionRegistry, AnyView, AnyWindowHandle, Axis, BackgroundExecutor,
-  DeneInput, DispatchPhase, Entity, EntityId, EntityMap, EventDispatcher,
+  DispatchPhase, Entity, EntityId, EntityMap, EventDispatcher,
   EventDispatcherSet, FocusHandle, FocusMap, FocusNext, FocusPrev,
-  ForegroundExecutor, Global, KeyDownEvent, KeyUpEvent, Keybind, Keybinds,
-  Keystroke, MouseButtonDownEvent, MouseButtonUpEvent, Pos, Quit, Render,
-  ScrollWheelEvent, TERMINAL, Task, Terminal, Window, WindowHandle, WindowId,
-  WindowOptions, elements, get_terminal,
+  ForegroundExecutor, Global, KeyDownEvent, KeyInput, KeyUpEvent, Keybind,
+  Keybinds, Keystroke, MouseButtonDownEvent, MouseButtonUpEvent, MouseInput,
+  Pos, Quit, Render, ScrollWheelEvent, TERMINAL, Task, Terminal, Window,
+  WindowHandle, WindowId, WindowOptions, elements, get_terminal,
 };
 
 mod async_app;
@@ -335,113 +334,49 @@ impl App {
     }
   }
 
-  fn handle_mouse_input(&mut self, pos: Pos, dene_input: &DeneInput) {
-    if let Some(active_window) = self.active_window
-      && let Some(mouse_event) = dene_input.mouse_event()
-    {
+  fn handle_mouse_input(&mut self, mouse_input: &MouseInput) {
+    if let Some(active_window) = self.active_window {
       let needs_fresh_frame = matches!(
-        dene_input,
-        DeneInput::MouseButtonDown(_) | DeneInput::MouseButtonUp(_)
+        mouse_input,
+        MouseInput::ButtonDown(_) | MouseInput::ButtonUp(_)
       );
       _ = active_window.update(self, |_, window, cx| {
         if needs_fresh_frame && window.dirty {
           window.render(cx);
         }
-        window.mouse_position = pos;
-        window.dispatch_mouse_event(mouse_event, cx);
+        window.dispatch_mouse_event(mouse_input, cx);
       });
     }
   }
   fn handle_key_event(&mut self, key_event: term_event::KeyEvent) {
-    use term_event::KeyModifiers;
-
-    let mut keystroke = String::new();
-
-    if matches!(
-      key_event.code,
-      term_event::KeyCode::Char('\0') | term_event::KeyCode::Null
-    ) {
+    let Ok(keystroke) = Keystroke::try_from(key_event) else {
       return;
-    }
+    };
 
-    if key_event.modifiers.contains(KeyModifiers::SHIFT) {
-      keystroke.push_str("shift-");
-    }
-    if key_event.modifiers.contains(KeyModifiers::CONTROL) {
-      keystroke.push_str("ctrl-");
-    }
-    if key_event.modifiers.contains(KeyModifiers::ALT) {
-      keystroke.push_str("alt-");
-    }
-    if key_event.modifiers.intersects(
-      KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META,
-    ) {
-      keystroke.push_str("meta-");
-    }
+    let key_input = match key_event.kind {
+      term_event::KeyEventKind::Press => KeyInput::Down(KeyDownEvent {
+        keystroke,
+        is_held: false,
+      }),
+      term_event::KeyEventKind::Repeat => KeyInput::Down(KeyDownEvent {
+        keystroke,
+        is_held: true,
+      }),
+      term_event::KeyEventKind::Release => {
+        KeyInput::Up(KeyUpEvent { keystroke })
+      }
+    };
 
-    match key_event.code {
-      term_event::KeyCode::Backspace | term_event::KeyCode::Delete => {
-        keystroke.push_str("delete");
-      }
-      term_event::KeyCode::Enter => keystroke.push_str("return"),
-      term_event::KeyCode::Left => keystroke.push_str("left"),
-      term_event::KeyCode::Right => keystroke.push_str("right"),
-      term_event::KeyCode::Up => keystroke.push_str("up"),
-      term_event::KeyCode::Down => keystroke.push_str("down"),
-      term_event::KeyCode::Tab | term_event::KeyCode::BackTab => {
-        keystroke.push_str("tab");
-      }
-
-      term_event::KeyCode::F(f) => {
-        if let Err(err) = write!(keystroke, "f{}", f) {
-          tracing::error!("keystroke `f` key write failed: {:?}", err);
-        }
-      }
-      term_event::KeyCode::Char(ch) => {
-        keystroke.push(ch);
-      }
-      code if !key_event.modifiers.intersects(KeyModifiers::all()) => {
-        keystroke.push_str(code.to_string().to_ascii_lowercase().as_str());
-      }
-      _ => {
-        if let Some(ch) = key_event.code.as_char() {
-          keystroke.push(ch);
-        }
-
-        if !key_event.modifiers.is_empty() {
-          return;
-        }
-      }
-    }
-
-    if let Ok(keystroke) = Keystroke::parse(&keystroke) {
-      let dene_input = match key_event.kind {
-        term_event::KeyEventKind::Press => DeneInput::KeyDown(KeyDownEvent {
-          keystroke,
-          is_held: false,
-        }),
-        term_event::KeyEventKind::Repeat => DeneInput::KeyDown(KeyDownEvent {
-          keystroke,
-          is_held: true,
-        }),
-        term_event::KeyEventKind::Release => {
-          DeneInput::KeyUp(KeyUpEvent { keystroke })
-        }
-      };
-
-      if let Some(active_window) = self.active_window
-        && let Some(keyboard_event) = dene_input.keyboard_event()
-      {
-        _ = active_window.update(self, |_, window, cx| {
-          window.dispatch_keyboard_event(keyboard_event, cx);
-        });
-      }
+    if let Some(active_window) = self.active_window {
+      _ = active_window.update(self, |_, window, cx| {
+        window.dispatch_keyboard_event(&key_input, cx);
+      });
     }
   }
   fn handle_pending_event(&mut self, event: PendingEvent) {
     match event {
-      PendingEvent::Mouse { pos, input } => {
-        self.handle_mouse_input(pos, &input);
+      PendingEvent::Mouse(input) => {
+        self.handle_mouse_input(&input);
       }
       PendingEvent::Key(key_event) => {
         self.handle_key_event(key_event);
@@ -792,7 +727,7 @@ impl Drop for EventReader {
 }
 
 enum PendingEvent {
-  Mouse { pos: Pos, input: DeneInput },
+  Mouse(MouseInput),
   Key(term_event::KeyEvent),
   Resize(u16, u16),
 }
@@ -834,35 +769,20 @@ fn coalesce_event(
 ) {
   match event {
     term_event::Event::Mouse(mouse_event) => {
-      let Some((pos, input)) = translate_mouse_event(mouse_event) else {
+      let Some(input) = translate_mouse_event(mouse_event) else {
         return;
       };
-      match (pending.last_mut(), &input) {
-        (
-          Some(PendingEvent::Mouse {
-            pos: prev_pos,
-            input: DeneInput::MouseMove(prev_move),
-          }),
-          DeneInput::MouseMove(_),
-        ) => {
-          *prev_pos = pos;
-          *prev_move = pos;
-        }
-        (
-          Some(PendingEvent::Mouse {
-            input: DeneInput::ScrollWheel(prev),
-            ..
-          }),
-          DeneInput::ScrollWheel(next),
-        ) if prev.axis == next.axis
-          && prev.modifiers == next.modifiers
-          && prev.pos == next.pos
-          && prev.scroll_delta.signum() == next.scroll_delta.signum() =>
-        {
-          prev.scroll_delta =
-            prev.scroll_delta.saturating_add(next.scroll_delta);
-        }
-        _ => pending.push(PendingEvent::Mouse { pos, input }),
+      if let Some(PendingEvent::Mouse(MouseInput::ScrollWheel(prev))) =
+        pending.last_mut()
+        && let MouseInput::ScrollWheel(next) = &input
+        && prev.axis == next.axis
+        && prev.modifiers == next.modifiers
+        && prev.pos == next.pos
+        && prev.scroll_delta.signum() == next.scroll_delta.signum()
+      {
+        prev.scroll_delta = prev.scroll_delta.saturating_add(next.scroll_delta);
+      } else {
+        pending.push(PendingEvent::Mouse(input));
       }
     }
     term_event::Event::Key(key_event) => {
@@ -882,30 +802,30 @@ fn coalesce_event(
 
 fn translate_mouse_event(
   mouse_event: term_event::MouseEvent,
-) -> Option<(Pos, DeneInput)> {
+) -> Option<MouseInput> {
   let pos = Pos {
     x: mouse_event.column,
     y: mouse_event.row,
   };
   let modifiers = mouse_event.modifiers.into();
-  let dene_input = match mouse_event.kind {
+  let mouse_input = match mouse_event.kind {
     term_event::MouseEventKind::Down(button) => {
-      DeneInput::MouseButtonDown(MouseButtonDownEvent {
+      MouseInput::ButtonDown(MouseButtonDownEvent {
         button: button.into(),
         pos,
         modifiers,
       })
     }
     term_event::MouseEventKind::Up(button) => {
-      DeneInput::MouseButtonUp(MouseButtonUpEvent {
+      MouseInput::ButtonUp(MouseButtonUpEvent {
         button: button.into(),
         pos,
         modifiers,
       })
     }
-    term_event::MouseEventKind::Moved => DeneInput::MouseMove(pos),
+    term_event::MouseEventKind::Moved => return None,
     term_event::MouseEventKind::ScrollLeft => {
-      DeneInput::ScrollWheel(ScrollWheelEvent {
+      MouseInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: -1,
@@ -913,7 +833,7 @@ fn translate_mouse_event(
       })
     }
     term_event::MouseEventKind::ScrollRight => {
-      DeneInput::ScrollWheel(ScrollWheelEvent {
+      MouseInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: 1,
@@ -921,7 +841,7 @@ fn translate_mouse_event(
       })
     }
     term_event::MouseEventKind::ScrollDown => {
-      DeneInput::ScrollWheel(ScrollWheelEvent {
+      MouseInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: 1,
@@ -929,7 +849,7 @@ fn translate_mouse_event(
       })
     }
     term_event::MouseEventKind::ScrollUp => {
-      DeneInput::ScrollWheel(ScrollWheelEvent {
+      MouseInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: -1,
@@ -941,5 +861,5 @@ fn translate_mouse_event(
       return None;
     }
   };
-  Some((pos, dene_input))
+  Some(mouse_input)
 }

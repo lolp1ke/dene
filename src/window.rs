@@ -12,10 +12,11 @@ use taffy::AvailableSpace;
 
 use crate::{
   Action, AnyView, App, AppContext, Context, DispatchKeystrokeResult,
-  DispatchNodeId, DispatchPhase, DispatchTree, Entity, FocusHandle, FocusId,
-  FocusTabStopMap, InputHandler, IntoElement as _, KeyDownEvent, KeyboardEvent,
-  Keystroke, LayoutEngine, Modifiers, MouseEvent, NoAction, Pos, Rect,
-  get_terminal,
+  DispatchNode, DispatchNodeId, DispatchPhase, DispatchTree, Entity,
+  FocusHandle, FocusId, FocusTabStopMap, InputHandler, IntoElement as _,
+  KeyDownEvent, KeyInput, KeyListener, KeyUpEvent, Keystroke, LayoutEngine,
+  Modifiers, MouseButtonDownEvent, MouseButtonUpEvent, MouseInput, NoAction,
+  Rect, ScrollWheelEvent, get_terminal,
 };
 
 slotmap::new_key_type! {
@@ -34,8 +35,6 @@ pub struct Window {
   pub(crate) next_frame: Frame,
 
   pub(crate) layout_engine: LayoutEngine,
-
-  pub(crate) mouse_position: Pos,
 }
 impl Window {
   pub(crate) fn new(opts: WindowOptions, cx: &mut App) -> Self {
@@ -55,7 +54,6 @@ impl Window {
         cx.keybinds.clone(),
       )),
       layout_engine: LayoutEngine::new(),
-      mouse_position: Pos::default(),
     }
   }
 
@@ -96,13 +94,48 @@ impl Window {
     self.layout_engine.layout_bounds(node_id)
   }
 
-  pub(crate) fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+  pub(crate) fn dispatch_mouse_event(
+    &mut self,
+    event: &MouseInput,
+    cx: &mut App,
+  ) {
+    match event {
+      MouseInput::ButtonDown(event) => {
+        let mut listeners =
+          std::mem::take(&mut self.current_frame.mouse_button_down_listeners);
+        self.dispatch_mouse_listeners(&mut listeners, event, cx);
+        self
+          .current_frame
+          .mouse_button_down_listeners
+          .extend(listeners);
+      }
+      MouseInput::ButtonUp(event) => {
+        let mut listeners =
+          std::mem::take(&mut self.current_frame.mouse_button_up_listeners);
+        self.dispatch_mouse_listeners(&mut listeners, event, cx);
+        self
+          .current_frame
+          .mouse_button_up_listeners
+          .extend(listeners);
+      }
+      MouseInput::ScrollWheel(event) => {
+        let mut listeners =
+          std::mem::take(&mut self.current_frame.scroll_wheel_listeners);
+        self.dispatch_mouse_listeners(&mut listeners, event, cx);
+        self.current_frame.scroll_wheel_listeners.extend(listeners);
+      }
+    }
+  }
+  fn dispatch_mouse_listeners<E>(
+    &mut self,
+    listeners: &mut [MouseListener<E>],
+    event: &E,
+    cx: &mut App,
+  ) {
     cx.propagate_event = true;
     cx.prevent_default = false;
-    let mut mouse_listeners =
-      std::mem::take(&mut self.current_frame.mouse_listeners);
 
-    for listener in &mut mouse_listeners {
+    for listener in listeners.iter_mut() {
       (listener)(event, DispatchPhase::Capture, self, cx);
       if !cx.propagate_event {
         break;
@@ -110,18 +143,17 @@ impl Window {
     }
 
     if cx.propagate_event {
-      for listener in mouse_listeners.iter_mut().rev() {
+      for listener in listeners.iter_mut().rev() {
         (listener)(event, DispatchPhase::Bubble, self, cx);
         if !cx.propagate_event {
           break;
         }
       }
     }
-    self.current_frame.mouse_listeners.extend(mouse_listeners);
   }
   pub(crate) fn dispatch_keyboard_event(
     &mut self,
-    event: &dyn Any,
+    event: &KeyInput,
     cx: &mut App,
   ) {
     if self.dirty {
@@ -132,69 +164,87 @@ impl Window {
     let dispatch_path =
       &self.current_frame.dispatch_tree.dispatch_path(node_id);
 
-    if let Some(KeyDownEvent { keystroke, .. }) =
-      event.downcast_ref::<KeyDownEvent>()
-    {
-      cx.propagate_event = true;
-      let key_char = keystroke.key_char.clone();
-      let modifiers = keystroke.modifiers;
-      let pending = &self.current_frame.pending_keystrokes;
-      match self
-        .current_frame
-        .dispatch_tree
-        .dispatch_keystroke(pending, keystroke, node_id)
-      {
-        DispatchKeystrokeResult::Match(action) => {
-          if action.partial_eq(&NoAction as &dyn Action) {
-            return;
+    match event {
+      KeyInput::Down(event) => {
+        cx.propagate_event = true;
+        let key_char = event.keystroke.key_char.clone();
+        let modifiers = event.keystroke.modifiers;
+        let pending = &self.current_frame.pending_keystrokes;
+        match self.current_frame.dispatch_tree.dispatch_keystroke(
+          pending,
+          &event.keystroke,
+          node_id,
+        ) {
+          DispatchKeystrokeResult::Match(action) => {
+            if action.partial_eq(&NoAction as &dyn Action) {
+              return;
+            }
+            self.current_frame.pending_keystrokes.clear();
+            self.dispatch_action_on_node(node_id, &*action, cx);
           }
-          self.current_frame.pending_keystrokes.clear();
-          self.dispatch_action_on_node(node_id, &*action, cx);
+          DispatchKeystrokeResult::Pending => {
+            self
+              .current_frame
+              .pending_keystrokes
+              .push(event.keystroke.clone());
+          }
+          DispatchKeystrokeResult::Nope => {
+            self.current_frame.pending_keystrokes.clear();
+          }
         }
-        DispatchKeystrokeResult::Pending => {
-          self
-            .current_frame
-            .pending_keystrokes
-            .push(keystroke.clone());
-        }
-        DispatchKeystrokeResult::Nope => {
-          self.current_frame.pending_keystrokes.clear();
-        }
-      }
 
-      let mut input_handlers =
-        std::mem::take(&mut self.current_frame.input_handlers);
-      for input_handler in &mut input_handlers {
-        if !modifiers.intersects(Modifiers::CONTROL)
-          && let Some(chars) = key_char.as_deref()
-        {
-          input_handler.insert_str(None, chars, self, cx);
+        let mut input_handlers =
+          std::mem::take(&mut self.current_frame.input_handlers);
+        for input_handler in &mut input_handlers {
+          if !modifiers.intersects(Modifiers::CONTROL)
+            && let Some(chars) = key_char.as_deref()
+          {
+            input_handler.insert_str(None, chars, self, cx);
+          }
         }
+        self.current_frame.input_handlers.extend(input_handlers);
+
+        self.dispatch_key_listeners(
+          event,
+          dispatch_path,
+          |node| &node.key_down_listeners,
+          cx,
+        );
       }
-      self.current_frame.input_handlers.extend(input_handlers);
+      KeyInput::Up(event) => {
+        self.dispatch_key_listeners(
+          event,
+          dispatch_path,
+          |node| &node.key_up_listeners,
+          cx,
+        );
+      }
     }
-
-    self.dispatch_key_down_up_event(event, dispatch_path, cx);
   }
 
-  fn dispatch_key_down_up_event(
+  fn dispatch_key_listeners<E, F>(
     &mut self,
-    event: &dyn Any,
+    event: &E,
     dispatch_path: &[DispatchNodeId],
+    listeners: F,
     cx: &mut App,
-  ) {
+  ) where
+    F: Fn(&DispatchNode) -> &[KeyListener<E>],
+  {
     for node_id in dispatch_path {
       let node = self.current_frame.dispatch_tree.node(*node_id);
+      let node_listeners = listeners(node).to_vec();
 
-      for listener in node.key_listeners.clone() {
+      for listener in node_listeners {
         (listener)(event, DispatchPhase::Capture, self, cx);
       }
     }
 
     for node_id in dispatch_path.iter().rev() {
       let node = self.current_frame.dispatch_tree.node(*node_id);
+      let node_listeners = listeners(node).to_vec();
 
-      for listener in node.key_listeners.clone() {
+      for listener in node_listeners {
         (listener)(event, DispatchPhase::Bubble, self, cx);
       }
     }
@@ -274,31 +324,45 @@ impl Window {
     }
   }
 
-  pub(crate) fn on_mouse_event<F, Event>(&mut self, listener: F)
+  pub(crate) fn on_mouse_button_down<F>(&mut self, listener: F)
   where
-    F: 'static + Fn(&Event, DispatchPhase, &mut Window, &mut App),
-    Event: MouseEvent,
+    F: 'static
+      + FnMut(&MouseButtonDownEvent, DispatchPhase, &mut Self, &mut App),
   {
-    self.next_frame.mouse_listeners.push(Box::new(
-      move |event, phase, window, cx| {
-        if let Some(event) = event.downcast_ref::<Event>() {
-          (listener)(event, phase, window, cx);
-        }
-      },
-    ));
+    self
+      .next_frame
+      .mouse_button_down_listeners
+      .push(Box::new(listener));
   }
-  pub(crate) fn on_key_event<F, Event>(&mut self, listener: F)
+  pub(crate) fn on_mouse_button_up<F>(&mut self, listener: F)
   where
-    F: 'static + Fn(&Event, DispatchPhase, &mut Self, &mut App),
-    Event: KeyboardEvent,
+    F: 'static + FnMut(&MouseButtonUpEvent, DispatchPhase, &mut Self, &mut App),
   {
-    self.next_frame.dispatch_tree.on_key_event(Rc::new(
-      move |event, phase, window, cx| {
-        if let Some(event) = event.downcast_ref::<Event>() {
-          (listener)(event, phase, window, cx);
-        }
-      },
-    ));
+    self
+      .next_frame
+      .mouse_button_up_listeners
+      .push(Box::new(listener));
+  }
+  pub(crate) fn on_scroll_wheel<F>(&mut self, listener: F)
+  where
+    F: 'static + FnMut(&ScrollWheelEvent, DispatchPhase, &mut Self, &mut App),
+  {
+    self
+      .next_frame
+      .scroll_wheel_listeners
+      .push(Box::new(listener));
+  }
+  pub(crate) fn on_key_down<F>(&mut self, listener: F)
+  where
+    F: 'static + Fn(&KeyDownEvent, DispatchPhase, &mut Self, &mut App),
+  {
+    self.next_frame.dispatch_tree.on_key_down(Rc::new(listener));
+  }
+  pub(crate) fn on_key_up<F>(&mut self, listener: F)
+  where
+    F: 'static + Fn(&KeyUpEvent, DispatchPhase, &mut Self, &mut App),
+  {
+    self.next_frame.dispatch_tree.on_key_up(Rc::new(listener));
   }
   pub(crate) fn on_action<F>(&mut self, action_ty_id: TypeId, listener: F)
   where
@@ -403,8 +467,8 @@ impl Window {
   }
 }
 
-type MouseListener =
-  Box<dyn 'static + FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
+type MouseListener<E> =
+  Box<dyn 'static + FnMut(&E, DispatchPhase, &mut Window, &mut App)>;
 
 #[derive(derive_more::Debug)]
 pub(crate) struct Frame {
@@ -412,7 +476,12 @@ pub(crate) struct Frame {
   pub(crate) dispatch_tree: DispatchTree,
   pub(crate) pending_keystrokes: SmallVec<[Keystroke; 2]>,
   #[debug(skip)]
-  pub(crate) mouse_listeners: Vec<MouseListener>,
+  pub(crate) mouse_button_down_listeners:
+    Vec<MouseListener<MouseButtonDownEvent>>,
+  #[debug(skip)]
+  pub(crate) mouse_button_up_listeners: Vec<MouseListener<MouseButtonUpEvent>>,
+  #[debug(skip)]
+  pub(crate) scroll_wheel_listeners: Vec<MouseListener<ScrollWheelEvent>>,
   #[debug(skip)]
   pub(crate) input_handlers: Vec<Box<dyn InputHandler>>,
   pub(crate) tab_stop_map: FocusTabStopMap,
@@ -423,7 +492,9 @@ impl Frame {
       focus: None,
       dispatch_tree,
       pending_keystrokes: SmallVec::default(),
-      mouse_listeners: Vec::default(),
+      mouse_button_down_listeners: Vec::default(),
+      mouse_button_up_listeners: Vec::default(),
+      scroll_wheel_listeners: Vec::default(),
       input_handlers: Vec::default(),
       tab_stop_map: FocusTabStopMap::default(),
     }
@@ -431,7 +502,9 @@ impl Frame {
 
   pub(crate) fn clear(&mut self) {
     self.dispatch_tree.clear();
-    self.mouse_listeners.clear();
+    self.mouse_button_down_listeners.clear();
+    self.mouse_button_up_listeners.clear();
+    self.scroll_wheel_listeners.clear();
     self.input_handlers.clear();
     self.tab_stop_map.clear();
     // self.focus = None;
