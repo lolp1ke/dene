@@ -10,16 +10,16 @@ use std::{
     Arc,
     atomic::{self, AtomicBool},
   },
+  time::Duration,
 };
 
 use anyhow::Context as _;
-use crossterm::event as term_event;
-use crossterm::event::EventStream;
+use crossterm::{event as term_event, event::EventStream};
 use futures_util::{FutureExt as _, StreamExt as _};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use slotmap::SlotMap;
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::{
@@ -34,6 +34,9 @@ use crate::{
 
 mod async_app;
 pub use self::async_app::*;
+
+const MAX_EVENTS_PER_FRAME: usize = 128;
+const MAX_TASKS_PER_FRAME: usize = 64;
 
 #[derive(Debug)]
 pub struct Application {
@@ -50,12 +53,23 @@ impl Application {
     }
   }
 
+  /// # Panics
+  ///
+  /// check [`try_run`](Self::try_run) for panics
   pub fn run<F, R>(self, f: F) -> R
   where
     F: FnOnce(&mut App) -> R,
   {
     self.try_run(f).unwrap()
   }
+
+  /// # Errors
+  ///
+  /// errors on runtime creation attempt
+  ///
+  /// # Panics
+  ///
+  /// panics if non multi thread flavor is used on tokio runtime
   #[inline]
   pub fn try_run<F, R>(mut self, f: F) -> anyhow::Result<R>
   where
@@ -85,8 +99,7 @@ impl Application {
     } else {
       let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .unwrap();
+        .build()?;
       rt.block_on(async move { App::run(cx, frx, f).await })
     }
   }
@@ -259,20 +272,30 @@ impl App {
     while !this.borrow().quitting.load(atomic::Ordering::Relaxed) {
       tokio::select! {
         Some(Ok(event)) = event_stream.next() => {
-          this.borrow_mut().handle_event(event);
+          let pending = drain_events(event);
+          let mut app = this.borrow_mut();
+          for pending_event in pending {
+            app.handle_pending_event(pending_event);
+            if app.quitting.load(atomic::Ordering::Relaxed) {
+              break;
+            }
+          }
         }
         Some(runnable) = frx.recv() => {
           (runnable)();
-          // TODO: this is a workaround
-          let handle = this.borrow().active_window;
-          if let Some(active_window) = handle {
-            _ = active_window.update(&mut *this.borrow_mut(), |_, window, cx| {
-              if window.dirty {
-                window.render(cx);
-              }
-            });
+          let mut count = 1usize;
+          while count < MAX_TASKS_PER_FRAME
+            && !this.borrow().quitting.load(atomic::Ordering::Relaxed)
+            && let Ok(next) = frx.try_recv()
+          {
+            (next)();
+            count += 1;
           }
         }
+      }
+
+      if !this.borrow().quitting.load(atomic::Ordering::Relaxed) {
+        this.borrow_mut().render_dirty_window();
       }
     }
 
@@ -315,76 +338,30 @@ impl App {
       }));
   }
 
-  fn handle_mouse_event(&mut self, mouse_event: term_event::MouseEvent) {
-    let pos = Pos {
-      x: mouse_event.column,
-      y: mouse_event.row,
-    };
-    let modifiers = mouse_event.modifiers.into();
-    let dene_input = match mouse_event.kind {
-      term_event::MouseEventKind::Down(button) => {
-        DeneInput::MouseButtonDown(MouseButtonDownEvent {
-          button: button.into(),
-          pos,
-          modifiers,
-        })
-      }
-      term_event::MouseEventKind::Up(button) => {
-        DeneInput::MouseButtonUp(MouseButtonUpEvent {
-          button: button.into(),
-          pos,
-          modifiers,
-        })
-      }
-      term_event::MouseEventKind::Moved => DeneInput::MouseMove(pos),
-      term_event::MouseEventKind::ScrollDown => {
-        DeneInput::ScrollWheell(ScrollWheelEvent {
-          pos,
-          modifiers,
-          scroll_delta: 1,
-          axis: Axis::Vertical,
-        })
-      }
-      term_event::MouseEventKind::ScrollUp => {
-        DeneInput::ScrollWheell(ScrollWheelEvent {
-          pos,
-          modifiers,
-          scroll_delta: -1,
-          axis: Axis::Vertical,
-        })
-      }
-      term_event::MouseEventKind::ScrollLeft
-      | term_event::MouseEventKind::ScrollRight => {
-        DeneInput::ScrollWheell(ScrollWheelEvent {
-          pos,
-          modifiers,
-          scroll_delta: if matches!(
-            mouse_event.kind,
-            term_event::MouseEventKind::ScrollLeft
-          ) {
-            -1
-          } else {
-            1
-          },
-          axis: Axis::Horizontal,
-        })
-      }
-      other => {
-        tracing::warn!("not support yet event: {:?}", other);
-        return;
-      }
-    };
-
-    if let Some(active_window) = self.active_window
-      && let Some(mouse_event) = dene_input.mouse_event()
-    {
+  fn render_dirty_window(&mut self) {
+    if let Some(active_window) = self.active_window {
       _ = active_window.update(self, |_, window, cx| {
-        window.mouse_position = pos;
-        window.dispatch_mouse_event(mouse_event, cx);
-
         if window.dirty {
           window.render(cx);
         }
+      });
+    }
+  }
+
+  fn handle_mouse_input(&mut self, pos: Pos, dene_input: &DeneInput) {
+    if let Some(active_window) = self.active_window
+      && let Some(mouse_event) = dene_input.mouse_event()
+    {
+      let needs_fresh_frame = matches!(
+        dene_input,
+        DeneInput::MouseButtonDown(_) | DeneInput::MouseButtonUp(_)
+      );
+      _ = active_window.update(self, |_, window, cx| {
+        if needs_fresh_frame && window.dirty {
+          window.render(cx);
+        }
+        window.mouse_position = pos;
+        window.dispatch_mouse_event(mouse_event, cx);
       });
     }
   }
@@ -470,34 +447,28 @@ impl App {
       {
         _ = active_window.update(self, |_, window, cx| {
           window.dispatch_keyboard_event(keyboard_event, cx);
-
-          if window.dirty {
-            window.render(cx);
-          }
         });
       }
     }
   }
-  fn handle_event(&mut self, event: term_event::Event) {
+  fn handle_pending_event(&mut self, event: PendingEvent) {
     match event {
-      term_event::Event::Mouse(mouse_event) => {
-        self.handle_mouse_event(mouse_event);
+      PendingEvent::Mouse { pos, input } => {
+        self.handle_mouse_input(pos, &input);
       }
-      term_event::Event::Key(key_event) => {
+      PendingEvent::Key(key_event) => {
         self.handle_key_event(key_event);
       }
-      term_event::Event::Resize(width, height) => {
+      PendingEvent::Resize(width, height) => {
         get_terminal().write().resize(width, height);
         if let Some(active_window) = self.active_window {
-          _ = active_window.update(self, |_, window, cx| {
+          _ = active_window.update(self, |_, window, _| {
             window.bounds.width = width;
             window.bounds.height = height;
-            window.render(cx);
+            window.dirty = true;
           });
         }
       }
-
-      _ => {}
     }
   }
 
@@ -539,7 +510,6 @@ impl App {
         let view = window.root.clone()?;
 
         let result = f(view, &mut window, cx);
-        window.dirty = true;
         cx.windows.get_mut(window_id)?.replace(window);
 
         Some(result)
@@ -737,6 +707,7 @@ impl<'a, E> Context<'a, E> {
   }
 }
 
+#[rust_analyzer::prefer_underscore_import]
 pub trait AppContext {
   fn new_entity<F, E>(&mut self, f: F) -> Entity<E>
   where
@@ -776,4 +747,144 @@ enum Effect {
   Notify {
     entity_id: EntityId,
   },
+}
+
+enum PendingEvent {
+  Mouse { pos: Pos, input: DeneInput },
+  Key(term_event::KeyEvent),
+  Resize(u16, u16),
+}
+
+fn drain_events(first: term_event::Event) -> SmallVec<[PendingEvent; 16]> {
+  let mut pending = SmallVec::new();
+  coalesce_event(&mut pending, first);
+
+  let mut count = 1usize;
+  while count < MAX_EVENTS_PER_FRAME
+    && matches!(term_event::poll(Duration::ZERO), Ok(true))
+  {
+    let Ok(event) = term_event::read() else {
+      break;
+    };
+    coalesce_event(&mut pending, event);
+    count += 1;
+  }
+
+  pending
+}
+
+fn coalesce_event(
+  pending: &mut SmallVec<[PendingEvent; 16]>,
+  event: term_event::Event,
+) {
+  match event {
+    term_event::Event::Mouse(mouse_event) => {
+      let Some((pos, input)) = translate_mouse_event(mouse_event) else {
+        return;
+      };
+      match (pending.last_mut(), &input) {
+        (
+          Some(PendingEvent::Mouse {
+            pos: prev_pos,
+            input: DeneInput::MouseMove(prev_move),
+          }),
+          DeneInput::MouseMove(_),
+        ) => {
+          *prev_pos = pos;
+          *prev_move = pos;
+        }
+        (
+          Some(PendingEvent::Mouse {
+            input: DeneInput::ScrollWheell(prev),
+            ..
+          }),
+          DeneInput::ScrollWheell(next),
+        ) if prev.axis == next.axis
+          && prev.modifiers == next.modifiers
+          && prev.pos == next.pos
+          && prev.scroll_delta.signum() == next.scroll_delta.signum() =>
+        {
+          prev.scroll_delta =
+            prev.scroll_delta.saturating_add(next.scroll_delta);
+        }
+        _ => pending.push(PendingEvent::Mouse { pos, input }),
+      }
+    }
+    term_event::Event::Key(key_event) => {
+      pending.push(PendingEvent::Key(key_event));
+    }
+    term_event::Event::Resize(width, height) => {
+      if let Some(PendingEvent::Resize(prev_w, prev_h)) = pending.last_mut() {
+        *prev_w = width;
+        *prev_h = height;
+      } else {
+        pending.push(PendingEvent::Resize(width, height));
+      }
+    }
+    _ => {}
+  }
+}
+
+fn translate_mouse_event(
+  mouse_event: term_event::MouseEvent,
+) -> Option<(Pos, DeneInput)> {
+  let pos = Pos {
+    x: mouse_event.column,
+    y: mouse_event.row,
+  };
+  let modifiers = mouse_event.modifiers.into();
+  let dene_input = match mouse_event.kind {
+    term_event::MouseEventKind::Down(button) => {
+      DeneInput::MouseButtonDown(MouseButtonDownEvent {
+        button: button.into(),
+        pos,
+        modifiers,
+      })
+    }
+    term_event::MouseEventKind::Up(button) => {
+      DeneInput::MouseButtonUp(MouseButtonUpEvent {
+        button: button.into(),
+        pos,
+        modifiers,
+      })
+    }
+    term_event::MouseEventKind::Moved => DeneInput::MouseMove(pos),
+    term_event::MouseEventKind::ScrollDown => {
+      DeneInput::ScrollWheell(ScrollWheelEvent {
+        pos,
+        modifiers,
+        scroll_delta: 1,
+        axis: Axis::Vertical,
+      })
+    }
+    term_event::MouseEventKind::ScrollUp => {
+      DeneInput::ScrollWheell(ScrollWheelEvent {
+        pos,
+        modifiers,
+        scroll_delta: -1,
+        axis: Axis::Vertical,
+      })
+    }
+    term_event::MouseEventKind::ScrollLeft
+    | term_event::MouseEventKind::ScrollRight => {
+      DeneInput::ScrollWheell(ScrollWheelEvent {
+        pos,
+        modifiers,
+        scroll_delta: if matches!(
+          mouse_event.kind,
+          term_event::MouseEventKind::ScrollLeft
+        ) {
+          -1
+        } else {
+          1
+        },
+        axis: Axis::Horizontal,
+      })
+    }
+    other => {
+      tracing::warn!("not support yet event: {:?}", other);
+      return None;
+    }
+  };
+  Some((pos, dene_input))
 }

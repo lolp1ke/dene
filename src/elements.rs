@@ -3,10 +3,12 @@
 mod common;
 mod div;
 mod empty;
-pub mod input;
-pub mod list;
 mod text;
 mod uniform_list;
+
+pub mod input;
+pub mod list;
+pub mod table;
 
 pub use common::*;
 pub use div::*;
@@ -19,4 +21,5 @@ use crate::App;
 pub(crate) fn init(cx: &mut App) {
   input::init(cx);
   list::init(cx);
+  table::init(cx);
 }
