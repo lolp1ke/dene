@@ -96,7 +96,7 @@ workspace = true
 
 [workspace]
 resolver = "3"
-members = ["dene_macros"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -132,7 +132,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false }
 unicode-segmentation = { version = "1.13.3", default-features = false }
 unicode-width = { version = "0.2.2", default-features = false, features = ["no_std"] }
 
-dene_macros = { path = "dene_macros" }
+dene_macros = { path = "crates/dene_macros" }
 
 [workspace.lints.cargo]
 
