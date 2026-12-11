@@ -18,7 +18,7 @@ pub struct AsyncApp {
 }
 impl AsyncApp {
   #[must_use]
-  pub fn app(&self) -> Rc<RefCell<App>> {
+  pub(crate) fn app(&self) -> Rc<RefCell<App>> {
     self.app.upgrade().expect("app is already been dropped")
   }
 

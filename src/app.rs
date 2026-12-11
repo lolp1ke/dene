@@ -14,48 +14,44 @@ use std::{
 };
 
 use anyhow::Context as _;
-use crossterm::{event as term_event, event::EventStream};
-use futures_util::{FutureExt as _, StreamExt as _};
+use crossterm::event as term_event;
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 use slotmap::SlotMap;
 use smallvec::{SmallVec, smallvec};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::{
+  runtime::Handle,
+  sync::mpsc::{self, error::TryRecvError},
+};
 
 use crate::{
   Action, ActionRegistry, AnyView, AnyWindowHandle, Axis, BackgroundExecutor,
   DeneInput, DispatchPhase, Entity, EntityId, EntityMap, EventDispatcher,
   EventDispatcherSet, FocusHandle, FocusMap, FocusNext, FocusPrev,
-  ForegroundExecutor, ForegroundTask, Global, KeyDownEvent, KeyUpEvent,
-  Keybind, Keybinds, Keystroke, MouseButtonDownEvent, MouseButtonUpEvent, Pos,
-  Quit, Render, ScrollWheelEvent, TERMINAL, Task, Terminal, Window,
-  WindowHandle, WindowId, WindowOptions, elements, get_terminal,
+  ForegroundExecutor, Global, KeyDownEvent, KeyUpEvent, Keybind, Keybinds,
+  Keystroke, MouseButtonDownEvent, MouseButtonUpEvent, Pos, Quit, Render,
+  ScrollWheelEvent, TERMINAL, Task, Terminal, Window, WindowHandle, WindowId,
+  WindowOptions, elements, get_terminal,
 };
 
 mod async_app;
 pub use self::async_app::*;
 
 const MAX_EVENTS_PER_FRAME: usize = 128;
-const MAX_TASKS_PER_FRAME: usize = 64;
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
-pub struct Application {
-  app: Rc<RefCell<App>>,
-  frx: Option<UnboundedReceiver<ForegroundTask>>,
-}
+pub struct Application;
 impl Application {
   #[must_use]
   pub fn new() -> Self {
-    let (app, frx) = App::create();
-    Self {
-      app,
-      frx: Some(frx),
-    }
+    Self
   }
 
   /// # Panics
   ///
-  /// check [`try_run`](Self::try_run) for panics
+  /// check [`try_run`](Self::try_run) for panics.
   pub fn run<F, R>(self, f: F) -> R
   where
     F: FnOnce(&mut App) -> R,
@@ -65,43 +61,34 @@ impl Application {
 
   /// # Errors
   ///
-  /// errors on runtime creation attempt
-  ///
-  /// # Panics
-  ///
-  /// panics if non multi thread flavor is used on tokio runtime
-  #[inline]
-  pub fn try_run<F, R>(mut self, f: F) -> anyhow::Result<R>
+  /// errors when ran outside `tokio` runtime
+  pub async fn try_run_async<F, R>(self, f: F) -> anyhow::Result<R>
   where
     F: FnOnce(&mut App) -> R,
   {
-    let rt = tokio::runtime::Handle::try_current();
-    let cx = self.app.clone();
-    let Some(frx) = self.frx.take() else {
-      unreachable!();
-    };
+    let dispatcher = Arc::new(tokio::runtime::Handle::try_current()?);
+    let app = App::create(dispatcher);
 
-    if let Ok(rt) = rt {
-      assert!(
-        rt.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread,
-        "required runtime flavor is `rt-multi-thread`"
-      );
+    let local = tokio::task::LocalSet::new();
+    local.run_until(App::run(app, f)).await
+  }
 
-      let handle = Arc::new(rt);
-      self
-        .app
-        .borrow_mut()
-        .background_executor
-        .pass_handle(handle.clone());
-      tokio::task::block_in_place(move || {
-        handle.block_on(async move { App::run(cx, frx, f).await })
-      })
-    } else {
-      let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-      rt.block_on(async move { App::run(cx, frx, f).await })
-    }
+  /// # Errors
+  ///
+  /// errors on runtime creation attempt.
+  ///
+  /// # Panics
+  ///
+  /// panics if non multi thread flavor is used on tokio runtime.
+  #[inline]
+  pub fn try_run<F, R>(self, f: F) -> anyhow::Result<R>
+  where
+    F: FnOnce(&mut App) -> R,
+  {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .build()?;
+    rt.block_on(self.try_run_async(f))
   }
 }
 impl Default for Application {
@@ -145,18 +132,18 @@ pub struct App {
   flushing_effects: bool,
 }
 impl App {
-  fn create() -> (Rc<RefCell<Self>>, UnboundedReceiver<ForegroundTask>) {
+  fn create(dispatcher: Arc<Handle>) -> Rc<RefCell<Self>> {
     crate::init_tracing();
     TERMINAL
       .set(RwLock::new(Terminal::new()))
       .expect("failed to init terminal");
 
-    let panic_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-      get_terminal().write().restore();
+    // let panic_hook = std::panic::take_hook();
+    // std::panic::set_hook(Box::new(move |info| {
+    //   get_terminal().write().restore();
 
-      (panic_hook)(info);
-    }));
+    //   (panic_hook)(info);
+    // }));
 
     let mut keybinds = Keybinds(Vec::new());
     keybinds.extend([
@@ -180,33 +167,28 @@ impl App {
       },
     ]);
 
-    let (tx, rx) = unbounded_channel();
-
-    (
-      Rc::new_cyclic(|this| {
-        RefCell::new(Self {
-          this: this.clone(),
-          quitting: AtomicBool::new(false),
-          foreground_executor: ForegroundExecutor::new(tx),
-          background_executor: BackgroundExecutor::new(),
-          actions: Rc::default(),
-          keybinds: Rc::new(RefCell::new(keybinds)),
-          globals_by_type: HashMap::default(),
-          focus_map: FocusMap::default(),
-          active_window: None,
-          windows: SlotMap::default(),
-          global_action_listeners: HashMap::default(),
-          event_dispatchers: EventDispatcherSet::default(),
-          propagate_event: true,
-          prevent_default: false,
-          entities: EntityMap::default(),
-          pending_updates: 0,
-          pending_effects: VecDeque::default(),
-          flushing_effects: false,
-        })
-      }),
-      rx,
-    )
+    Rc::new_cyclic(|this| {
+      RefCell::new(Self {
+        this: this.clone(),
+        quitting: AtomicBool::new(false),
+        foreground_executor: ForegroundExecutor::new(),
+        background_executor: BackgroundExecutor::new(dispatcher),
+        actions: Rc::default(),
+        keybinds: Rc::new(RefCell::new(keybinds)),
+        globals_by_type: HashMap::default(),
+        focus_map: FocusMap::default(),
+        active_window: None,
+        windows: SlotMap::default(),
+        global_action_listeners: HashMap::default(),
+        event_dispatchers: EventDispatcherSet::default(),
+        propagate_event: true,
+        prevent_default: false,
+        entities: EntityMap::default(),
+        pending_updates: 0,
+        pending_effects: VecDeque::default(),
+        flushing_effects: false,
+      })
+    })
   }
 
   pub fn bind_key(&mut self, keybind: Keybind) {
@@ -252,11 +234,7 @@ impl App {
     })
   }
 
-  async fn run<F, R>(
-    this: Rc<RefCell<Self>>,
-    mut frx: UnboundedReceiver<ForegroundTask>,
-    f: F,
-  ) -> anyhow::Result<R>
+  async fn run<F, R>(this: Rc<RefCell<Self>>, f: F) -> anyhow::Result<R>
   where
     F: FnOnce(&mut Self) -> R,
   {
@@ -267,38 +245,40 @@ impl App {
       cx.quitting.store(true, atomic::Ordering::Relaxed);
     });
 
-    let mut event_stream = EventStream::new();
+    let mut events = match EventReader::spawn() {
+      Ok(reader) => reader,
+      Err(err) => {
+        get_terminal().write().restore();
+        return Err(err);
+      }
+    };
 
     while !this.borrow().quitting.load(atomic::Ordering::Relaxed) {
-      tokio::select! {
-        Some(Ok(event)) = event_stream.next() => {
-          let pending = drain_events(event);
+      match events.rx.recv().await {
+        Some(Ok(event)) => {
+          let (pending, closed) = drain_events(event, &mut events.rx);
           let mut app = this.borrow_mut();
-          for pending_event in pending {
-            app.handle_pending_event(pending_event);
-            if app.quitting.load(atomic::Ordering::Relaxed) {
-              break;
+          app.update(|app| {
+            for pending_event in pending {
+              app.handle_pending_event(pending_event);
+              if app.quitting.load(atomic::Ordering::Relaxed) {
+                break;
+              }
             }
+          });
+          if closed {
+            break;
           }
         }
-        Some(runnable) = frx.recv() => {
-          (runnable)();
-          let mut count = 1usize;
-          while count < MAX_TASKS_PER_FRAME
-            && !this.borrow().quitting.load(atomic::Ordering::Relaxed)
-            && let Ok(next) = frx.try_recv()
-          {
-            (next)();
-            count += 1;
-          }
+        Some(Err(err)) => {
+          tracing::error!("terminal event stream error: {:?}", err);
+          break;
         }
-      }
-
-      if !this.borrow().quitting.load(atomic::Ordering::Relaxed) {
-        this.borrow_mut().render_dirty_window();
+        None => break,
       }
     }
 
+    drop(events);
     get_terminal().write().restore();
     anyhow::Ok(result)
   }
@@ -311,13 +291,12 @@ impl App {
     let mut cx = self.to_async();
     self
       .foreground_executor
-      .spawn(async move { f(&mut cx).await }.boxed_local())
+      .spawn(async move { f(&mut cx).await })
   }
-  pub fn spawn_on_background<Fut, R>(&self, f: Fut) -> Task<R>
+  pub fn spawn_on_background<Fut>(&self, f: Fut) -> Task<Fut::Output>
   where
-    Fut: 'static + Future<Output = R> + Send,
-    Fut::Output: 'static,
-    R: 'static + Send,
+    Fut: 'static + Future + Send,
+    Fut::Output: 'static + Send,
   {
     self.background_executor.spawn(f)
   }
@@ -340,6 +319,14 @@ impl App {
 
   fn render_dirty_window(&mut self) {
     if let Some(active_window) = self.active_window {
+      let is_dirty = self
+        .windows
+        .get(active_window.window_id)
+        .and_then(|slot| slot.as_deref())
+        .is_some_and(|window| window.dirty);
+      if !is_dirty {
+        return;
+      }
       _ = active_window.update(self, |_, window, cx| {
         if window.dirty {
           window.render(cx);
@@ -480,6 +467,10 @@ impl App {
       .globals_by_type
       .insert(TypeId::of::<G>(), Box::new(global));
   }
+
+  /// # Panics
+  ///
+  /// panics if global was not set.
   pub fn global<G>(&self) -> &G
   where
     G: Global,
@@ -518,12 +509,9 @@ impl App {
   }
 
   pub fn notify(&mut self, entity_id: EntityId) {
-    if let Some(active_window) = self.active_window {
-      _ = active_window.update(self, |_, window, _| {
-        window.dirty = true;
-      });
-    }
-    self.pending_effects.push_back(Effect::Notify { entity_id });
+    self.update(|cx| {
+      cx.pending_effects.push_back(Effect::Notify { entity_id });
+    });
   }
   pub fn apply_emit(
     &mut self,
@@ -556,21 +544,29 @@ impl App {
     if self.pending_updates == 1 && !self.flushing_effects {
       self.flushing_effects = true;
       self.flush_effects();
+      if !self.quitting.load(atomic::Ordering::Relaxed) {
+        self.render_dirty_window();
+      }
       self.flushing_effects = false;
     }
     self.pending_updates -= 1;
   }
   fn flush_effects(&mut self) {
     while let Some(effect) = self.pending_effects.pop_front() {
-      // TODO
-      #[expect(clippy::single_match)]
       match effect {
         Effect::Emit {
           emitter,
           event,
           event_ty,
         } => self.apply_emit(&emitter, event_ty, &*event),
-        _ => {}
+        Effect::Notify { .. } => {
+          if let Some(active_window) = self.active_window
+            && let Some(Some(window)) =
+              self.windows.get_mut(active_window.window_id)
+          {
+            window.dirty = true;
+          }
+        }
       }
     }
   }
@@ -749,28 +745,87 @@ enum Effect {
   },
 }
 
+struct EventReader {
+  rx: mpsc::Receiver<std::io::Result<term_event::Event>>,
+  stop: Arc<AtomicBool>,
+}
+impl EventReader {
+  fn spawn() -> anyhow::Result<Self> {
+    let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    let stop = Arc::new(AtomicBool::new(false));
+    std::thread::Builder::new()
+      .name("dene-input".into())
+      .spawn({
+        let stop = stop.clone();
+        move || {
+          while !stop.load(atomic::Ordering::Relaxed) {
+            match term_event::poll(EVENT_POLL_INTERVAL) {
+              Ok(true) => match term_event::read() {
+                Ok(event) => {
+                  if tx.blocking_send(Ok(event)).is_err() {
+                    break;
+                  }
+                }
+                Err(err) => {
+                  _ = tx.blocking_send(Err(err));
+                  break;
+                }
+              },
+              Ok(false) => {}
+              Err(err) => {
+                _ = tx.blocking_send(Err(err));
+                break;
+              }
+            }
+          }
+        }
+      })
+      .context("failed to spawn terminal input reader thread")?;
+
+    Ok(Self { rx, stop })
+  }
+}
+impl Drop for EventReader {
+  fn drop(&mut self) {
+    self.stop.store(true, atomic::Ordering::Relaxed);
+  }
+}
+
 enum PendingEvent {
   Mouse { pos: Pos, input: DeneInput },
   Key(term_event::KeyEvent),
   Resize(u16, u16),
 }
 
-fn drain_events(first: term_event::Event) -> SmallVec<[PendingEvent; 16]> {
+fn drain_events(
+  first: term_event::Event,
+  rx: &mut mpsc::Receiver<std::io::Result<term_event::Event>>,
+) -> (SmallVec<[PendingEvent; 16]>, bool) {
   let mut pending = SmallVec::new();
   coalesce_event(&mut pending, first);
 
   let mut count = 1usize;
-  while count < MAX_EVENTS_PER_FRAME
-    && matches!(term_event::poll(Duration::ZERO), Ok(true))
-  {
-    let Ok(event) = term_event::read() else {
-      break;
-    };
-    coalesce_event(&mut pending, event);
-    count += 1;
+  let mut closed = false;
+  while count < MAX_EVENTS_PER_FRAME {
+    match rx.try_recv() {
+      Ok(Ok(event)) => {
+        coalesce_event(&mut pending, event);
+        count += 1;
+      }
+      Ok(Err(err)) => {
+        tracing::error!("terminal event stream error: {:?}", err);
+        closed = true;
+        break;
+      }
+      Err(TryRecvError::Disconnected) => {
+        closed = true;
+        break;
+      }
+      Err(TryRecvError::Empty) => break,
+    }
   }
 
-  pending
+  (pending, closed)
 }
 
 fn coalesce_event(
@@ -795,10 +850,10 @@ fn coalesce_event(
         }
         (
           Some(PendingEvent::Mouse {
-            input: DeneInput::ScrollWheell(prev),
+            input: DeneInput::ScrollWheel(prev),
             ..
           }),
-          DeneInput::ScrollWheell(next),
+          DeneInput::ScrollWheel(next),
         ) if prev.axis == next.axis
           && prev.modifiers == next.modifiers
           && prev.pos == next.pos
@@ -849,8 +904,24 @@ fn translate_mouse_event(
       })
     }
     term_event::MouseEventKind::Moved => DeneInput::MouseMove(pos),
+    term_event::MouseEventKind::ScrollLeft => {
+      DeneInput::ScrollWheel(ScrollWheelEvent {
+        pos,
+        modifiers,
+        scroll_delta: -1,
+        axis: Axis::Horizontal,
+      })
+    }
+    term_event::MouseEventKind::ScrollRight => {
+      DeneInput::ScrollWheel(ScrollWheelEvent {
+        pos,
+        modifiers,
+        scroll_delta: 1,
+        axis: Axis::Horizontal,
+      })
+    }
     term_event::MouseEventKind::ScrollDown => {
-      DeneInput::ScrollWheell(ScrollWheelEvent {
+      DeneInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: 1,
@@ -858,27 +929,11 @@ fn translate_mouse_event(
       })
     }
     term_event::MouseEventKind::ScrollUp => {
-      DeneInput::ScrollWheell(ScrollWheelEvent {
+      DeneInput::ScrollWheel(ScrollWheelEvent {
         pos,
         modifiers,
         scroll_delta: -1,
         axis: Axis::Vertical,
-      })
-    }
-    term_event::MouseEventKind::ScrollLeft
-    | term_event::MouseEventKind::ScrollRight => {
-      DeneInput::ScrollWheell(ScrollWheelEvent {
-        pos,
-        modifiers,
-        scroll_delta: if matches!(
-          mouse_event.kind,
-          term_event::MouseEventKind::ScrollLeft
-        ) {
-          -1
-        } else {
-          1
-        },
-        axis: Axis::Horizontal,
       })
     }
     other => {

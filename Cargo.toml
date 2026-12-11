@@ -23,7 +23,6 @@ maintenance = { status = "actively-developed" }
 default = [
   "crossterm",
   "derive_more",
-  "futurus-util",
   "rustc-hash",
   "taffy",
   "tokio",
@@ -41,7 +40,6 @@ derive_more = [
   "derive_more/mul",
   "derive_more/mul_assign",
 ]
-futurus-util = ["futures-util/alloc"]
 rustc-hash = ["rustc-hash/std"]
 taffy = [
   "taffy/block_layout",
@@ -74,11 +72,9 @@ name = "list"
 
 [dependencies]
 anyhow = { workspace = true }
-async-task = { workspace = true }
 bitflags = { workspace = true }
 crossterm = { workspace = true }
 derive_more = { workspace = true }
-futures-util = { workspace = true }
 inventory = { workspace = true }
 parking_lot = { workspace = true }
 ropey = { workspace = true }
@@ -119,11 +115,9 @@ publish = false
 
 [workspace.dependencies]
 anyhow = { version = "1.0.104", default-features = false }
-async-task = { version = "4.7.1", default-features = false }
 bitflags = { version = "2.13.1", default-features = false }
 crossterm = { version = "0.29.0", default-features = false }
 derive_more = { version = "2.1.1", default-features = false }
-futures-util = { version = "0.3.33", default-features = false }
 inventory = { version = "0.3.24", default-features = false }
 parking_lot = { version = "0.12.5", default-features = false }
 ropey = { version = "1.6.1", default-features = false }

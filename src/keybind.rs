@@ -207,6 +207,9 @@ pub struct Keystroke {
   pub(crate) key_char: Option<Arc<str>>,
 }
 impl Keystroke {
+  /// # Errors
+  ///
+  /// throws an error on invalid keybind input
   pub fn parse(source: &str) -> anyhow::Result<Self> {
     let mut modifiers = Modifiers::empty();
     let mut key = None;

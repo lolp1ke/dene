@@ -6,96 +6,71 @@ use std::{
   task::{Context, Poll},
 };
 
-use async_task::Runnable;
-use tokio::{runtime::Handle, sync::mpsc::UnboundedSender};
-
-pub(crate) type ForegroundTask = Box<dyn 'static + FnOnce()>;
+use tokio::runtime::Handle;
 
 #[derive(Debug)]
 #[derive(Clone)]
-pub(crate) struct ForegroundExecutor {
-  tx: UnboundedSender<ForegroundTask>,
-}
+pub(crate) struct ForegroundExecutor;
 impl ForegroundExecutor {
-  pub(crate) fn new(tx: UnboundedSender<ForegroundTask>) -> Self {
-    Self { tx }
+  pub(crate) fn new() -> Self {
+    Self
   }
 
+  #[expect(
+    clippy::unused_self,
+    reason = "keeps executor method shape consistent with BackgroundExecutor"
+  )]
   pub(crate) fn spawn<Fut, R>(&self, future: Fut) -> Task<R>
   where
     Fut: 'static + Future<Output = R>,
     R: 'static,
   {
-    struct F<Fut> {
-      future: Fut,
-    }
-    impl<Fut> Future for F<Fut>
-    where
-      Fut: Future,
-    {
-      type Output = Fut::Output;
-
-      fn poll(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-      ) -> Poll<Self::Output> {
-        unsafe { self.map_unchecked_mut(|this| &mut this.future).poll(cx) }
-      }
-    }
-
-    let (runnable, task) = unsafe {
-      async_task::Builder::new().spawn_unchecked(move |()| F { future }, {
-        let tx = self.tx.clone();
-        move |runnable: Runnable| {
-          _ = tx.send(Box::new(move || {
-            runnable.run();
-          }));
-        }
-      })
-    };
-    runnable.schedule();
-    Task(TaskState::Spawned(task))
+    Task(TaskState::Spawned(Some(tokio::task::spawn_local(future))))
   }
 }
 
 #[derive(Debug)]
 #[derive(Clone)]
 pub(crate) struct BackgroundExecutor {
-  dispatcher: Option<Arc<Handle>>,
+  dispatcher: Arc<Handle>,
 }
 impl BackgroundExecutor {
-  pub(crate) fn new() -> Self {
-    Self { dispatcher: None }
+  pub(crate) fn new(dispatcher: Arc<Handle>) -> Self {
+    Self { dispatcher }
   }
-  pub(crate) fn pass_handle(&mut self, handle: Arc<Handle>) {
-    self.dispatcher = Some(handle);
-  }
+
   pub(crate) fn spawn<Fut>(&self, future: Fut) -> Task<Fut::Output>
   where
     Fut: 'static + Future + Send,
     Fut::Output: 'static + Send,
   {
-    let (runnable, task) =
-      async_task::Builder::new().spawn(move |()| future, {
-        let dispatcher = self.dispatcher.clone().unwrap().clone();
-        move |runnable: Runnable| {
-          dispatcher.spawn(async move {
-            runnable.run();
-          });
-        }
-      });
-    runnable.schedule();
-    Task(TaskState::Spawned(task))
+    Task(TaskState::Spawned(Some(self.dispatcher.spawn(future))))
   }
 }
 
+#[must_use = "dropping a task cancels it; await it, store it, or call `detach`"]
 #[derive(Debug)]
 pub struct Task<T>(TaskState<T>);
 impl<T> Task<T> {
-  pub fn detach(self) {
-    match self.0 {
-      TaskState::Ready(..) => {}
-      TaskState::Spawned(task) => task.detach(),
+  pub const fn ready(val: T) -> Self {
+    Self(TaskState::Ready(Some(val)))
+  }
+
+  pub fn detach(mut self) {
+    if let TaskState::Spawned(task) = &mut self.0 {
+      _ = task.take();
+    }
+  }
+}
+// Task never projects a pin to T: JoinHandle<T> is Unpin, and Ready moves T
+// out on completion.
+impl<T> Unpin for Task<T> {}
+impl<T> Drop for Task<T> {
+  fn drop(&mut self) {
+    if let TaskState::Spawned(task) = &mut self.0
+      && let Some(task) = task
+    {
+      task.abort();
     }
   }
 }
@@ -103,19 +78,33 @@ impl<T> Future for Task<T> {
   type Output = T;
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    match unsafe {
-      self
-        .map_unchecked_mut(|task| &mut task.0)
-        .get_unchecked_mut()
-    } {
-      TaskState::Ready(task) => Poll::Ready(task.take().unwrap()),
-      TaskState::Spawned(task) => Pin::new(task).poll(cx),
+    match &mut self.get_mut().0 {
+      TaskState::Ready(val) => {
+        Poll::Ready(val.take().expect("task polled after completion"))
+      }
+      TaskState::Spawned(slot) => {
+        let handle = slot.as_mut().expect("task polled after completion");
+        match Pin::new(handle).poll(cx) {
+          Poll::Pending => Poll::Pending,
+          Poll::Ready(Ok(val)) => {
+            _ = slot.take();
+            Poll::Ready(val)
+          }
+          Poll::Ready(Err(err)) => {
+            _ = slot.take();
+            if err.is_panic() {
+              std::panic::resume_unwind(err.into_panic());
+            }
+            panic!("task cancelled externally: {}", err);
+          }
+        }
+      }
     }
   }
 }
 
 #[derive(Debug)]
-pub enum TaskState<T> {
+enum TaskState<T> {
   Ready(Option<T>),
-  Spawned(async_task::Task<T>),
+  Spawned(Option<tokio::task::JoinHandle<T>>),
 }

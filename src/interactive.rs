@@ -4,9 +4,7 @@ use std::{any::Any, ops::Range};
 
 use crate::{App, Axis, Entity, Keystroke, Modifiers, Pos, Window};
 
-pub(crate) trait InputEvent: 'static {
-  fn to_dene_input(self) -> DeneInput;
-}
+pub(crate) trait InputEvent: 'static {}
 pub(crate) trait KeyboardEvent: InputEvent {}
 pub(crate) trait MouseEvent: InputEvent {}
 
@@ -16,7 +14,7 @@ pub(crate) enum DeneInput {
   MouseButtonUp(MouseButtonUpEvent),
   MouseMove(Pos),
 
-  ScrollWheell(ScrollWheelEvent),
+  ScrollWheel(ScrollWheelEvent),
   KeyDown(KeyDownEvent),
   KeyUp(KeyUpEvent),
 }
@@ -33,7 +31,7 @@ impl DeneInput {
       Self::MouseButtonDown(event) => Some(event),
       Self::MouseButtonUp(event) => Some(event),
       Self::MouseMove(event) => Some(event),
-      Self::ScrollWheell(event) => Some(event),
+      Self::ScrollWheel(event) => Some(event),
       _ => None,
     }
   }
@@ -66,11 +64,7 @@ pub struct MouseButtonDownEvent {
   pub(crate) pos: Pos,
   pub(crate) modifiers: Modifiers,
 }
-impl InputEvent for MouseButtonDownEvent {
-  fn to_dene_input(self) -> DeneInput {
-    DeneInput::MouseButtonDown(self)
-  }
-}
+impl InputEvent for MouseButtonDownEvent {}
 impl MouseEvent for MouseButtonDownEvent {}
 #[derive(Debug)]
 #[derive(Clone)]
@@ -79,11 +73,7 @@ pub struct MouseButtonUpEvent {
   pub(crate) pos: Pos,
   pub(crate) modifiers: Modifiers,
 }
-impl InputEvent for MouseButtonUpEvent {
-  fn to_dene_input(self) -> DeneInput {
-    DeneInput::MouseButtonUp(self)
-  }
-}
+impl InputEvent for MouseButtonUpEvent {}
 impl MouseEvent for MouseButtonUpEvent {}
 
 #[derive(Debug)]
@@ -94,11 +84,7 @@ pub struct ScrollWheelEvent {
   pub(crate) scroll_delta: i32,
   pub(crate) axis: Axis,
 }
-impl InputEvent for ScrollWheelEvent {
-  fn to_dene_input(self) -> DeneInput {
-    DeneInput::ScrollWheell(self)
-  }
-}
+impl InputEvent for ScrollWheelEvent {}
 impl MouseEvent for ScrollWheelEvent {}
 
 #[derive(Debug)]
@@ -106,22 +92,14 @@ pub struct KeyDownEvent {
   pub(crate) keystroke: Keystroke,
   pub(crate) is_held: bool,
 }
-impl InputEvent for KeyDownEvent {
-  fn to_dene_input(self) -> DeneInput {
-    DeneInput::KeyDown(self)
-  }
-}
+impl InputEvent for KeyDownEvent {}
 impl KeyboardEvent for KeyDownEvent {}
 
 #[derive(Debug)]
 pub struct KeyUpEvent {
   pub(crate) keystroke: Keystroke,
 }
-impl InputEvent for KeyUpEvent {
-  fn to_dene_input(self) -> DeneInput {
-    DeneInput::KeyUp(self)
-  }
-}
+impl InputEvent for KeyUpEvent {}
 impl KeyboardEvent for KeyUpEvent {}
 
 pub trait InputHandler: 'static {

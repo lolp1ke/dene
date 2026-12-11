@@ -233,6 +233,7 @@ impl Terminal {
       cursor::MoveTo(0, 0),
       terminal::Clear(terminal::ClearType::All),
       event::DisableMouseCapture,
+      event::PopKeyboardEnhancementFlags,
     );
     _ = execute!(self.stdout, cursor::Show, terminal::LeaveAlternateScreen,);
   }
@@ -433,36 +434,6 @@ impl Buffer {
       cell.symbol.clear();
       cell.width = 0;
       cell.bg = background;
-    }
-  }
-  fn write_styled(
-    &mut self,
-    x: u16,
-    y: u16,
-    text: &str,
-    fg: Color,
-    bg: Color,
-    w: u16,
-  ) {
-    let start = (y as usize) * (w as usize) + (x as usize);
-    let mut offset = 0;
-    for symbol in text.graphemes(true) {
-      let width = symbol.width();
-      let idx = start + offset;
-      if idx + width > self.cells.len()
-        || x as usize + offset + width > w as usize
-      {
-        break;
-      }
-      if width == 0 {
-        continue;
-      }
-      self.write(idx, symbol, width);
-      for cell in &mut self.cells[idx..idx + width] {
-        cell.fg = fg;
-        cell.bg = bg;
-      }
-      offset += width;
     }
   }
 }

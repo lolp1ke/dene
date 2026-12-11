@@ -17,7 +17,7 @@ use dene::{
 };
 
 fn main() {
-  let app = Application::default();
+  let app = Application::new();
 
   app.run(|cx| {
     cx.open_window(WindowOptions::default(), |_window, cx| {

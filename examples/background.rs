@@ -17,7 +17,9 @@ use dene::{
 };
 
 fn main() {
-  Application::new().run(|cx| {
+  let app = Application::new();
+
+  app.run(|cx| {
     cx.open_window(WindowOptions::default(), |_, cx| {
       cx.new_entity(Backgrounds::new)
     });

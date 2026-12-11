@@ -179,25 +179,28 @@ impl InputState {
   }
 
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn delete(&mut self, _: &Delete, _: &mut Window, _: &mut Context<Self>) {
+  fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
     if self.text.len_chars() > 0 && self.cursor_pos > 0 {
       self.cursor_pos -= 1;
       self.text.remove(self.cursor_pos..=self.cursor_pos);
       self.ensure_cursor_visible();
+      cx.notify();
     }
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn move_left(&mut self, _: &Left, _: &mut Window, _: &mut Context<Self>) {
+  fn move_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
     if self.cursor_pos > 0 {
       self.cursor_pos -= 1;
       self.ensure_cursor_visible();
+      cx.notify();
     }
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn move_right(&mut self, _: &Right, _: &mut Window, _: &mut Context<Self>) {
+  fn move_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
     if self.cursor_pos < self.text.len_chars() {
       self.cursor_pos += 1;
       self.ensure_cursor_visible();
+      cx.notify();
     }
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -225,8 +228,10 @@ impl InputState {
     cx.emit(InputEvent::Submit(self.text.to_string()));
   }
   #[allow(clippy::trivially_copy_pass_by_ref)]
-  fn cancel(&mut self, _: &Cancel, _: &mut Window, _: &mut Context<Self>) {
-    self.selection = None;
+  fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    if self.selection.take().is_some() {
+      cx.notify();
+    }
   }
 }
 impl InputHandler for InputState {
@@ -234,12 +239,16 @@ impl InputHandler for InputState {
     &mut self,
     _: Option<Range<usize>>,
     str: &str,
-    _: &mut Window,
+    window: &mut Window,
     _: &mut App,
   ) {
+    if str.is_empty() {
+      return;
+    }
     self.text.insert(self.cursor_pos, str);
     self.cursor_pos += str.chars().count();
     self.ensure_cursor_visible();
+    window.dirty = true;
   }
   fn selected_text(
     &mut self,
@@ -380,7 +389,7 @@ struct Cursor {
   pub(crate) style: CursorStyle,
 }
 
-const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(499);
+const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub(crate) struct CursorBlinking {
