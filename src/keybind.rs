@@ -18,9 +18,9 @@ impl Keybinds {
   pub(crate) fn match_input(
     &self,
     input: &[&Keystroke],
-  ) -> (SmallVec<[&Keybind; 1]>, bool) {
+  ) -> (SmallVec<[&Keybind; 1]>, SmallVec<[&Keybind; 1]>) {
     let mut exact = SmallVec::<[&Keybind; 1]>::new();
-    let mut has_pending = false;
+    let mut pending = SmallVec::<[&Keybind; 1]>::new();
 
     for binding in &self.0 {
       if !binding.match_keystrokes(input) {
@@ -30,11 +30,11 @@ impl Keybinds {
       if input.len() == binding.keystrokes.len() {
         exact.push(binding);
       } else {
-        has_pending = true;
+        pending.push(binding);
       }
     }
 
-    (exact, has_pending)
+    (exact, pending)
   }
 }
 
@@ -45,18 +45,13 @@ pub struct Keybind {
   pub key_context: Option<Rc<KeybindContextPredicate>>,
 }
 impl Keybind {
-  pub(crate) fn new<A, I>(
-    action: A,
-    keystrokes: I,
-    key_context: Option<&str>,
-  ) -> Self
+  pub fn new<A, I>(action: A, keystrokes: I, key_context: Option<&str>) -> Self
   where
     A: Action,
     I: IntoIterator<Item = anyhow::Result<Keystroke>>,
   {
     Self {
       action: Box::new(action),
-      // TODO: send warning
       keystrokes: keystrokes.into_iter().flatten().collect(),
       key_context: key_context
         .map(KeybindContextPredicate::parse)
@@ -74,6 +69,9 @@ impl Keybind {
       }
     }
     true
+  }
+  pub(crate) fn has_context(&self) -> bool {
+    self.key_context.is_some()
   }
   pub(crate) fn matches_contexts(
     &self,
@@ -209,7 +207,7 @@ pub struct Keystroke {
 impl Keystroke {
   /// # Errors
   ///
-  /// throws an error on invalid keybind input
+  /// throws an error on invalid keybind input.
   pub fn parse(source: &str) -> anyhow::Result<Self> {
     let mut modifiers = Modifiers::empty();
     let mut key = None;
@@ -363,7 +361,6 @@ impl TryFrom<crossterm::event::KeyEvent> for Keystroke {
   }
 }
 
-/// key event cannot be represented as a keystroke.
 #[derive(Debug)]
 #[derive(Clone, Copy)]
 #[derive(PartialEq, Eq)]

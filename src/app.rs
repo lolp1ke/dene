@@ -2,22 +2,24 @@
 
 use std::{
   any::{Any, TypeId},
-  cell::RefCell,
+  cell::{Cell, RefCell},
   collections::{HashMap, VecDeque},
+  pin::Pin,
   rc::{self, Rc},
   sync::{
     Arc,
     atomic::{self, AtomicBool},
   },
+  task::{self, Poll, Waker},
   time::Duration,
 };
 
 use anyhow::Context as _;
 use crossterm::event as term_event;
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use tokio::{
   runtime::Handle,
   sync::mpsc::{self, error::TryRecvError},
@@ -26,15 +28,15 @@ use tokio::{
 use crate::{
   Action, ActionRegistry, AnyView, AnyWindowHandle, Axis, BackgroundExecutor,
   DispatchPhase, Entity, EntityId, EntityMap, EventDispatcher,
-  EventDispatcherSet, FocusHandle, FocusMap, FocusNext, FocusPrev,
-  ForegroundExecutor, Global, KeyDownEvent, KeyInput, KeyUpEvent, Keybind,
-  Keybinds, Keystroke, MouseButtonDownEvent, MouseButtonUpEvent, MouseInput,
-  Pos, Quit, Render, ScrollWheelEvent, TERMINAL, Task, Terminal, Window,
-  WindowHandle, WindowId, WindowOptions, elements, get_terminal,
+  EventDispatcherSet, FocusHandle, FocusMap, ForegroundExecutor, Global,
+  KeyDownEvent, KeyInput, KeyUpEvent, Keybind, Keybinds, Keystroke,
+  MouseButtonDownEvent, MouseButtonUpEvent, MouseInput, Pos, Render,
+  ScrollWheelEvent, TERMINAL, Task, Terminal, Window, WindowHandle, WindowId,
+  WindowOptions, elements, get_terminal,
 };
 
 mod async_app;
-pub use self::async_app::*;
+pub use async_app::*;
 
 const MAX_EVENTS_PER_FRAME: usize = 128;
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -50,6 +52,16 @@ impl Application {
 
   /// # Panics
   ///
+  /// check [`try_run_async`](Self::try_run_async) for panics.
+  pub async fn run_async<F, R>(self, f: F) -> R
+  where
+    F: FnOnce(&mut App) -> R,
+  {
+    self.try_run_async(f).await.unwrap()
+  }
+
+  /// # Panics
+  ///
   /// check [`try_run`](Self::try_run) for panics.
   pub fn run<F, R>(self, f: F) -> R
   where
@@ -60,7 +72,8 @@ impl Application {
 
   /// # Errors
   ///
-  /// errors when ran outside `tokio` runtime
+  /// errors when ran outside `tokio` runtime.
+  #[inline]
   pub async fn try_run_async<F, R>(self, f: F) -> anyhow::Result<R>
   where
     F: FnOnce(&mut App) -> R,
@@ -98,6 +111,7 @@ impl Default for Application {
 
 type GlobalActionListener = Rc<dyn Fn(&dyn Any, DispatchPhase, &mut App)>;
 type EventDispatcListener = Box<dyn Fn(&dyn Any, &mut App) -> bool>;
+type EntityObserver = Box<dyn 'static + FnMut(&mut App) -> bool>;
 
 #[derive(derive_more::Debug)]
 pub struct App {
@@ -121,14 +135,18 @@ pub struct App {
   #[debug(skip)]
   pub(crate) event_dispatchers:
     EventDispatcherSet<EntityId, (TypeId, EventDispatcListener)>,
+  #[debug(skip)]
+  observers: FxHashMap<EntityId, Vec<EntityObserver>>,
   pub(crate) propagate_event: bool,
   pub(crate) prevent_default: bool,
 
   pub(crate) entities: EntityMap,
+  rendered_entities: Rc<RefCell<Option<FxHashSet<EntityId>>>>,
 
   pending_updates: u32,
   pending_effects: VecDeque<Effect>,
   flushing_effects: bool,
+  pub(crate) redraw: RedrawSignal,
 }
 impl App {
   fn create(dispatcher: Arc<Handle>) -> Rc<RefCell<Self>> {
@@ -144,28 +162,6 @@ impl App {
     //   (panic_hook)(info);
     // }));
 
-    let mut keybinds = Keybinds(Vec::new());
-    keybinds.extend([
-      Keybind {
-        action: Box::new(Quit),
-        keystrokes: smallvec![
-          Keystroke::parse("ctrl-;").unwrap(),
-          Keystroke::parse("ctrl-q").unwrap()
-        ],
-        key_context: None,
-      },
-      Keybind {
-        action: Box::new(FocusNext),
-        keystrokes: smallvec![Keystroke::parse("tab").unwrap()],
-        key_context: None,
-      },
-      Keybind {
-        action: Box::new(FocusPrev),
-        keystrokes: smallvec![Keystroke::parse("shift-tab").unwrap()],
-        key_context: None,
-      },
-    ]);
-
     Rc::new_cyclic(|this| {
       RefCell::new(Self {
         this: this.clone(),
@@ -173,19 +169,22 @@ impl App {
         foreground_executor: ForegroundExecutor::new(),
         background_executor: BackgroundExecutor::new(dispatcher),
         actions: Rc::default(),
-        keybinds: Rc::new(RefCell::new(keybinds)),
+        keybinds: Rc::default(),
         globals_by_type: HashMap::default(),
         focus_map: FocusMap::default(),
         active_window: None,
         windows: SlotMap::default(),
         global_action_listeners: HashMap::default(),
         event_dispatchers: EventDispatcherSet::default(),
+        observers: FxHashMap::default(),
         propagate_event: true,
         prevent_default: false,
         entities: EntityMap::default(),
+        rendered_entities: Rc::default(),
         pending_updates: 0,
         pending_effects: VecDeque::default(),
         flushing_effects: false,
+        redraw: RedrawSignal::new(),
       })
     })
   }
@@ -198,6 +197,39 @@ impl App {
     I: IntoIterator<Item = Keybind>,
   {
     self.keybinds.borrow_mut().0.extend(keybinds);
+  }
+
+  pub fn quit(&self) {
+    self.quitting.store(true, atomic::Ordering::Relaxed);
+    self.redraw.mark_dirty();
+  }
+
+  /// stops propagation of next dispatched events or actions.
+  pub fn stop_propagation(&mut self) {
+    self.propagate_event = false;
+  }
+  /// resumes propagation of dispatched events or actions.
+  pub fn propagate(&mut self) {
+    self.propagate_event = true;
+  }
+
+  pub fn prevent_default(&mut self) {
+    self.prevent_default = true;
+  }
+  #[must_use]
+  pub const fn default_prevented(&self) -> bool {
+    self.prevent_default
+  }
+
+  /// # Errors
+  ///
+  /// errors if the action is unknown or fails to build.
+  pub fn build_action(
+    &self,
+    name: &str,
+    value: toml::Value,
+  ) -> anyhow::Result<Box<dyn Action>> {
+    self.actions.build_action(name, value)
   }
 
   pub fn to_async(&self) -> AsyncApp {
@@ -222,7 +254,7 @@ impl App {
 
       let mut window = Window::new(window_options, cx);
       window.root = Some(f(&mut window, cx).into());
-      window.render(cx);
+      window.mark_dirty();
 
       let Some(window_slot) = cx.windows.get_mut(window_id) else {
         unreachable!();
@@ -237,12 +269,7 @@ impl App {
   where
     F: FnOnce(&mut Self) -> R,
   {
-    let result = f(&mut this.borrow_mut());
     elements::init(&mut this.borrow_mut());
-
-    this.borrow_mut().on_action(|_: &Quit, _, cx| {
-      cx.quitting.store(true, atomic::Ordering::Relaxed);
-    });
 
     let mut events = match EventReader::spawn() {
       Ok(reader) => reader,
@@ -252,28 +279,48 @@ impl App {
       }
     };
 
+    let result = f(&mut this.borrow_mut());
+    let redraw = this.borrow().redraw.clone();
+
     while !this.borrow().quitting.load(atomic::Ordering::Relaxed) {
-      match events.rx.recv().await {
-        Some(Ok(event)) => {
-          let (pending, closed) = drain_events(event, &mut events.rx);
-          let mut app = this.borrow_mut();
-          app.update(|app| {
-            for pending_event in pending {
-              app.handle_pending_event(pending_event);
-              if app.quitting.load(atomic::Ordering::Relaxed) {
+      if redraw.is_dirty() {
+        this.borrow_mut().render_dirty_window();
+      }
+      if this.borrow().quitting.load(atomic::Ordering::Relaxed) {
+        break;
+      }
+
+      tokio::select! {
+        biased;
+        maybe_event = events.rx.recv() => {
+          match maybe_event {
+            Some(Ok(event)) => {
+              if this.borrow().quitting.load(atomic::Ordering::Relaxed) {
+                break;
+              }
+              let (pending, closed) = drain_events(event, &mut events.rx);
+              let mut app = this.borrow_mut();
+              app.update(|app| {
+                for pending_event in pending {
+                  app.handle_pending_event(pending_event);
+                  if app.quitting.load(atomic::Ordering::Relaxed) {
+                    break;
+                  }
+                }
+              });
+              if closed {
                 break;
               }
             }
-          });
-          if closed {
-            break;
+            Some(Err(err)) => {
+              tracing::error!("terminal event stream error: {:?}", err);
+              break;
+            }
+            None => break,
           }
         }
-        Some(Err(err)) => {
-          tracing::error!("terminal event stream error: {:?}", err);
-          break;
-        }
-        None => break,
+
+        () = redraw.notified() => {}
       }
     }
 
@@ -300,7 +347,7 @@ impl App {
     self.background_executor.spawn(f)
   }
 
-  fn on_action<F, A>(&mut self, listener: F)
+  pub fn on_action<F, A>(&mut self, listener: F)
   where
     F: 'static + Fn(&A, DispatchPhase, &mut Self),
     A: Action,
@@ -317,33 +364,38 @@ impl App {
   }
 
   fn render_dirty_window(&mut self) {
-    if let Some(active_window) = self.active_window {
-      let is_dirty = self
-        .windows
-        .get(active_window.window_id)
-        .and_then(|slot| slot.as_deref())
-        .is_some_and(|window| window.dirty);
-      if !is_dirty {
-        return;
-      }
-      _ = active_window.update(self, |_, window, cx| {
-        if window.dirty {
-          window.render(cx);
-        }
-      });
+    let Some(active_window) = self.active_window else {
+      _ = self.redraw.take_dirty();
+      return;
+    };
+    if !self.redraw.is_dirty() {
+      return;
     }
+
+    _ = active_window.update(self, |_, window, cx| {
+      window.flush_focus_events(cx);
+    });
+    if !self.flushing_effects {
+      self.flushing_effects = true;
+      self.flush_effects();
+      self.flushing_effects = false;
+    }
+    if self.quitting.load(atomic::Ordering::Relaxed) {
+      return;
+    }
+
+    _ = active_window.update(self, |_, window, cx| {
+      if window.has_pending_focus_events() {
+        window.mark_dirty();
+      } else if window.is_dirty() {
+        window.render(cx);
+      }
+    });
   }
 
   fn handle_mouse_input(&mut self, mouse_input: &MouseInput) {
     if let Some(active_window) = self.active_window {
-      let needs_fresh_frame = matches!(
-        mouse_input,
-        MouseInput::ButtonDown(_) | MouseInput::ButtonUp(_)
-      );
       _ = active_window.update(self, |_, window, cx| {
-        if needs_fresh_frame && window.dirty {
-          window.render(cx);
-        }
         window.dispatch_mouse_event(mouse_input, cx);
       });
     }
@@ -387,7 +439,7 @@ impl App {
           _ = active_window.update(self, |_, window, _| {
             window.bounds.width = width;
             window.bounds.height = height;
-            window.dirty = true;
+            window.mark_dirty();
           });
         }
       }
@@ -448,6 +500,50 @@ impl App {
       cx.pending_effects.push_back(Effect::Notify { entity_id });
     });
   }
+
+  pub fn observe<E, F>(&mut self, entity: &Entity<E>, mut observer: F)
+  where
+    E: 'static,
+    F: 'static + FnMut(Entity<E>, &mut Self) -> bool,
+  {
+    let entity = entity.clone();
+    self
+      .observers
+      .entry(entity.id())
+      .or_default()
+      .push(Box::new(move |cx| observer(entity.clone(), cx)));
+  }
+
+  pub(crate) fn begin_render_tracking(
+    &self,
+    mut buffer: FxHashSet<EntityId>,
+  ) -> RenderTrackingGuard {
+    buffer.clear();
+    let previous = self.rendered_entities.borrow_mut().replace(buffer);
+    RenderTrackingGuard {
+      slot: self.rendered_entities.clone(),
+      previous,
+      is_finished: false,
+    }
+  }
+
+  pub(crate) fn record_rendered_entity(&self, entity_id: EntityId) {
+    if let Some(rendered) = self.rendered_entities.borrow_mut().as_mut() {
+      rendered.insert(entity_id);
+    }
+  }
+
+  fn apply_observe(&mut self, entity_id: EntityId) {
+    let Some(mut observers) = self.observers.remove(&entity_id) else {
+      return;
+    };
+    observers.retain_mut(|observer| observer(self));
+    if !observers.is_empty() {
+      let entry = self.observers.entry(entity_id).or_default();
+      observers.append(entry);
+      *entry = observers;
+    }
+  }
   pub fn apply_emit(
     &mut self,
     emitter: &EntityId,
@@ -479,9 +575,6 @@ impl App {
     if self.pending_updates == 1 && !self.flushing_effects {
       self.flushing_effects = true;
       self.flush_effects();
-      if !self.quitting.load(atomic::Ordering::Relaxed) {
-        self.render_dirty_window();
-      }
       self.flushing_effects = false;
     }
     self.pending_updates -= 1;
@@ -494,12 +587,12 @@ impl App {
           event,
           event_ty,
         } => self.apply_emit(&emitter, event_ty, &*event),
-        Effect::Notify { .. } => {
-          if let Some(active_window) = self.active_window
-            && let Some(Some(window)) =
-              self.windows.get_mut(active_window.window_id)
-          {
-            window.dirty = true;
+        Effect::Notify { entity_id } => {
+          self.apply_observe(entity_id);
+          for window in self.windows.values().flatten() {
+            if window.current_frame.rendered_entities.contains(&entity_id) {
+              window.mark_dirty();
+            }
           }
         }
       }
@@ -531,7 +624,7 @@ impl AppContext for App {
     E: 'static,
     F: FnOnce(&E, &App) -> R,
   {
-    let entity = self.entities.read(handle);
+    let entity = handle.read(self);
     f(entity, self)
   }
   fn update_entity<E, F, R>(&mut self, handle: &Entity<E>, f: F) -> R
@@ -540,6 +633,7 @@ impl AppContext for App {
     F: FnOnce(&mut E, &mut Context<E>) -> R,
   {
     self.update(|cx| {
+      cx.record_rendered_entity(handle.id());
       let mut lease = cx.entities.lease(handle);
       let result = f(&mut lease, &mut Context::new(cx, handle.clone()));
       cx.entities.end_lease(lease);
@@ -593,6 +687,18 @@ impl<'a, E> Context<'a, E> {
   pub fn notify(&mut self) {
     self.app.notify(self.entity_id());
   }
+
+  pub fn observe<E2, F>(&mut self, observed: &Entity<E2>, mut observer: F)
+  where
+    E: 'static,
+    E2: 'static,
+    F: 'static + FnMut(&mut E, Entity<E2>, &mut Context<E>) -> bool,
+  {
+    let entity = self.entity.clone();
+    self.app.observe(observed, move |observed, cx| {
+      entity.update(cx, |this, cx| observer(this, observed, cx))
+    });
+  }
   pub fn emit<Event>(&mut self, event: Event)
   where
     Event: 'static,
@@ -625,6 +731,35 @@ impl<'a, E> Context<'a, E> {
         }),
       ),
     );
+  }
+
+  pub fn on_focus<F>(
+    &self,
+    focus_handle: &FocusHandle,
+    window: &mut Window,
+    listener: F,
+  ) where
+    E: 'static,
+    F: 'static + Fn(&mut E, &mut Window, &mut Context<E>) -> bool,
+  {
+    let entity = self.entity.clone();
+    window.on_focus(focus_handle, move |window, cx| {
+      entity.update(cx, |this, cx| listener(this, window, cx))
+    });
+  }
+  pub fn on_blur<F>(
+    &self,
+    focus_handle: &FocusHandle,
+    window: &mut Window,
+    listener: F,
+  ) where
+    E: 'static,
+    F: 'static + Fn(&mut E, &mut Window, &mut Context<E>) -> bool,
+  {
+    let entity = self.entity.clone();
+    window.on_blur(focus_handle, move |window, cx| {
+      entity.update(cx, |this, cx| listener(this, window, cx))
+    });
   }
 
   pub fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>
@@ -666,6 +801,110 @@ pub trait AppContext {
   where
     G: Global,
     F: FnOnce(&G, &App) -> R;
+}
+
+#[derive(Debug)]
+pub(crate) struct RenderTrackingGuard {
+  slot: Rc<RefCell<Option<FxHashSet<EntityId>>>>,
+  previous: Option<FxHashSet<EntityId>>,
+  is_finished: bool,
+}
+impl RenderTrackingGuard {
+  pub(crate) fn finish(mut self) -> FxHashSet<EntityId> {
+    self.is_finished = true;
+    std::mem::replace(&mut *self.slot.borrow_mut(), self.previous.take())
+      .unwrap_or_default()
+  }
+}
+impl Drop for RenderTrackingGuard {
+  fn drop(&mut self) {
+    if !self.is_finished {
+      *self.slot.borrow_mut() = self.previous.take();
+    }
+  }
+}
+
+#[derive(Debug)]
+#[derive(Clone)]
+#[derive(Default)]
+pub(crate) struct RedrawSignal {
+  inner: Rc<RedrawSignalInner>,
+}
+impl RedrawSignal {
+  #[must_use]
+  pub(crate) fn new() -> Self {
+    Self::default()
+  }
+
+  pub(crate) fn mark_dirty(&self) {
+    self.inner.is_dirty.set(true);
+    if let Some(waker) = self.inner.waker.take() {
+      waker.wake();
+    }
+  }
+
+  pub(crate) fn take_dirty(&self) -> bool {
+    self.inner.is_dirty.replace(false)
+  }
+
+  #[must_use]
+  pub(crate) fn is_dirty(&self) -> bool {
+    self.inner.is_dirty.get()
+  }
+
+  pub(crate) const fn notified(&self) -> RedrawNotified<'_> {
+    RedrawNotified {
+      signal: self,
+      is_registered: false,
+    }
+  }
+}
+
+#[derive(Default)]
+#[derive(derive_more::Debug)]
+struct RedrawSignalInner {
+  is_dirty: Cell<bool>,
+  #[debug(skip)]
+  waker: Cell<Option<Waker>>,
+}
+
+#[must_use]
+#[derive(Debug)]
+pub(crate) struct RedrawNotified<'a> {
+  signal: &'a RedrawSignal,
+  is_registered: bool,
+}
+impl Future for RedrawNotified<'_> {
+  type Output = ();
+
+  fn poll(
+    self: Pin<&mut Self>,
+    cx: &mut task::Context<'_>,
+  ) -> Poll<Self::Output> {
+    let this = self.get_mut();
+    if this.signal.is_dirty() {
+      if this.is_registered {
+        this.signal.inner.waker.set(None);
+        this.is_registered = false;
+      }
+      return Poll::Ready(());
+    }
+
+    let waker = match this.signal.inner.waker.take() {
+      Some(existing) if existing.will_wake(cx.waker()) => existing,
+      _ => cx.waker().clone(),
+    };
+    this.signal.inner.waker.set(Some(waker));
+    this.is_registered = true;
+    Poll::Pending
+  }
+}
+impl Drop for RedrawNotified<'_> {
+  fn drop(&mut self) {
+    if self.is_registered {
+      self.signal.inner.waker.set(None);
+    }
+  }
 }
 
 #[derive(Debug)]

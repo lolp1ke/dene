@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use dene::{
+  actions,
   app::{App, AppContext as _, Application, Context},
   color::{Rgb, rgb},
+  dispatch::DispatchPhase,
   element::{
     ElementExt as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, StyleableElement as _,
@@ -18,9 +20,16 @@ use dene::{
   },
   entity::Entity,
   focus::{FocusHandle, Focusable},
+  keybind::{Keybind, Keystroke},
   style::TextAlign,
   window::{Window, WindowOptions},
 };
+
+actions! {
+  [
+    Quit,
+  ]
+}
 
 const BG_TABLE: u32 = 0x222222;
 const BG_BUTTON: u32 = 0x0000ff;
@@ -216,6 +225,17 @@ fn main() {
   let app = Application::new();
 
   app.run(move |cx| {
+    cx.bind_key(Keybind::new(
+      Quit,
+      [Keystroke::parse("ctrl-;"), Keystroke::parse("ctrl-q")],
+      None,
+    ));
+    cx.on_action(|_: &Quit, phase, cx| {
+      if phase == DispatchPhase::Bubble {
+        cx.quit();
+      }
+    });
+
     cx.open_window(WindowOptions::default(), move |window, cx| {
       cx.new_entity(|cx| TableExample::new(window, cx))
     });
@@ -270,6 +290,8 @@ impl TableExample {
         true
       }
     });
+
+    window.focus(&table_state.focus_handle(cx));
 
     Self {
       table_state,
@@ -860,7 +882,10 @@ where
     rgb(BG_BUTTON)
   };
 
-  on_left_click(div().px(1.).bg(bg).child(label), on_click)
+  on_left_click(div().px(1.).bg(bg).child(label), move |cx| {
+    cx.prevent_default();
+    on_click(cx);
+  })
 }
 
 const fn selection_mode_label(mode: SelectionMode) -> &'static str {

@@ -32,11 +32,14 @@ macro_rules! actions {
         fn debug() -> &'static str {
           concat!($namespace, "::", stringify!($ident))
         }
-        fn build(_: $crate::private::toml::Value) -> anyhow::Result<::std::boxed::Box<dyn $crate::action::Action>> {
+        fn build(_: $crate::private::toml::Value) -> $crate::private::anyhow::Result<::std::boxed::Box<dyn $crate::action::Action>> {
           Ok(::std::boxed::Box::new(Self))
         }
         fn partial_eq(&self, other: &dyn $crate::action::Action) -> bool {
-          other.as_any().downcast_ref::<Self>().map_or(false, |other| self == other)
+          other.as_any().downcast_ref::<Self>().is_some_and(|other| self == other)
+        }
+        fn boxed_clone(&self) -> ::std::boxed::Box<dyn $crate::action::Action> {
+          ::std::boxed::Box::new(*self)
         }
       }
       impl $ident {
@@ -77,11 +80,14 @@ macro_rules! actions {
         fn debug() -> &'static str {
           stringify!($ident)
         }
-        fn build(_: $crate::private::toml::Value) -> anyhow::Result<::std::boxed::Box<dyn $crate::action::Action>> {
+        fn build(_: $crate::private::toml::Value) -> $crate::private::anyhow::Result<::std::boxed::Box<dyn $crate::action::Action>> {
           Ok(::std::boxed::Box::new(Self))
         }
         fn partial_eq(&self, other: &dyn $crate::action::Action) -> bool {
-          other.as_any().downcast_ref::<Self>().map_or(false, |other| self == other)
+          other.as_any().downcast_ref::<Self>().is_some_and(|other| self == other)
+        }
+        fn boxed_clone(&self) -> ::std::boxed::Box<dyn $crate::action::Action> {
+          ::std::boxed::Box::new(*self)
         }
       }
       impl $ident {
@@ -106,10 +112,7 @@ macro_rules! actions {
 // minimal built-in actions
 actions! {
   [
-    Quit,
     NoAction,
-    FocusNext,
-    FocusPrev,
   ]
 }
 
@@ -166,10 +169,15 @@ impl ActionRegistry {
     self.names.push(name);
   }
 
-  pub(crate) fn get_by_name(&self, name: &str) -> Box<dyn Action> {
-    self.by_name.get(name).map_or(Box::new(NoAction), |b| {
-      (b.build)(toml::Value::String("()".to_string())).unwrap()
-    })
+  pub(crate) fn build_action(
+    &self,
+    name: &str,
+    value: toml::Value,
+  ) -> anyhow::Result<Box<dyn Action>> {
+    let Some(action) = self.by_name.get(name) else {
+      anyhow::bail!("unknown action: {}", name);
+    };
+    (action.build)(value)
   }
 }
 impl Default for ActionRegistry {
@@ -183,10 +191,15 @@ pub trait Action: Any {
   fn debug() -> &'static str
   where
     Self: Sized;
+
+  /// # Errors
+  ///
+  /// errors if `value` cannot be decoded.
   fn build(value: toml::Value) -> anyhow::Result<Box<dyn Action>>
   where
     Self: Sized;
   fn partial_eq(&self, other: &dyn Action) -> bool;
+  fn boxed_clone(&self) -> Box<dyn Action>;
 }
 impl dyn Action {
   #[inline]

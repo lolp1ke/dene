@@ -12,8 +12,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::{
-  Action, ActionRegistry, App, FocusId, KeyDownEvent, KeyUpEvent, Keybinds,
-  Keystroke, Window, is_ident_char, remove_whitespace,
+  Action, App, FocusId, KeyDownEvent, KeyUpEvent, Keybind, Keybinds, Keystroke,
+  Window, is_ident_char, remove_whitespace,
 };
 
 #[derive(Debug)]
@@ -37,23 +37,15 @@ pub(crate) struct DispatchTree {
   pub(crate) node_stack: Vec<DispatchNodeId>,
   pub(crate) nodes: Vec<DispatchNode>,
   focusable_node_ids: FxHashMap<FocusId, DispatchNodeId>,
-  context_stack: Vec<DispatchContext>,
-  #[debug(skip)]
-  actions: Rc<ActionRegistry>,
   #[debug(skip)]
   keybinds: Rc<RefCell<Keybinds>>,
 }
 impl DispatchTree {
-  pub(crate) fn new(
-    actions: Rc<ActionRegistry>,
-    keybinds: Rc<RefCell<Keybinds>>,
-  ) -> Self {
+  pub(crate) fn new(keybinds: Rc<RefCell<Keybinds>>) -> Self {
     Self {
       node_stack: Vec::default(),
       nodes: Vec::default(),
       focusable_node_ids: FxHashMap::default(),
-      context_stack: Vec::default(),
-      actions,
       keybinds,
     }
   }
@@ -62,7 +54,6 @@ impl DispatchTree {
     self.node_stack.clear();
     self.nodes.clear();
     self.focusable_node_ids.clear();
-    self.context_stack.clear();
   }
 
   pub(crate) fn dispatch_keystroke(
@@ -76,20 +67,29 @@ impl DispatchTree {
       .chain(std::iter::once(keystroke))
       .collect::<SmallVec<[&Keystroke; 2]>>();
     let keybinds = self.keybinds.borrow();
-    let (exact, pending) = keybinds.match_input(input.as_slice());
-    let contexts = self.active_contexts(focused_node_id);
+    let (exact, pending_bindings) = keybinds.match_input(input.as_slice());
+    let (contexts, boundaries) = self.active_contexts(focused_node_id);
 
-    match exact
-      .into_iter()
-      .find(|binding| binding.matches_contexts(&contexts))
-    {
-      Some(binding) => {
-        let action_name = binding.action.name();
-        let action = self.actions.get_by_name(action_name);
-        DispatchKeystrokeResult::Match(action)
+    let mut best: Option<((usize, bool), &Keybind)> = None;
+    for binding in exact.into_iter().rev() {
+      if !binding.matches_contexts(&contexts) {
+        continue;
       }
-      None if pending => DispatchKeystrokeResult::Pending,
-      None => DispatchKeystrokeResult::Nope,
+      let rank = binding_specificity(binding, &contexts, &boundaries);
+      if best.is_none_or(|(best_rank, _)| rank > best_rank) {
+        best = Some((rank, binding));
+      }
+    }
+
+    if let Some((_, binding)) = best {
+      DispatchKeystrokeResult::Match(binding.action.boxed_clone())
+    } else if pending_bindings
+      .into_iter()
+      .any(|binding| binding.matches_contexts(&contexts))
+    {
+      DispatchKeystrokeResult::Pending
+    } else {
+      DispatchKeystrokeResult::Nope
     }
   }
   pub(crate) fn dispatch_path(
@@ -117,10 +117,6 @@ impl DispatchTree {
     node_id
   }
   pub(crate) fn pop_node(&mut self) {
-    let node = &self.nodes[self.active_node_id().unwrap()];
-    if node.context.is_some() {
-      self.context_stack.pop();
-    }
     self.node_stack.pop();
   }
   pub(crate) fn node(&self, node_id: DispatchNodeId) -> &DispatchNode {
@@ -135,18 +131,19 @@ impl DispatchTree {
       self.pop_node();
     }
 
-    if self.node_stack.last().copied() == parent {
-      self.node_stack.push(node_id);
-      let active_node = &self.nodes[node_id];
-      if let Some(context) = active_node.context.clone() {
-        self.context_stack.push(context);
-      }
-    } else {
-      todo!();
-    }
+    assert_eq!(
+      self.node_stack.last().copied(),
+      parent,
+      "dispatch node activated out of tree order"
+    );
+    self.node_stack.push(node_id);
   }
   pub(crate) fn set_focus_id(&mut self, focus_id: FocusId) {
-    let node_id = self.node_stack.last().copied().unwrap();
+    let node_id = self
+      .node_stack
+      .last()
+      .copied()
+      .expect("dispatch tree has an active node");
     self.nodes[node_id].focus_id = Some(focus_id);
     self.focusable_node_ids.insert(focus_id, node_id);
   }
@@ -156,6 +153,25 @@ impl DispatchTree {
     focus_id: FocusId,
   ) -> Option<DispatchNodeId> {
     self.focusable_node_ids.get(&focus_id).copied()
+  }
+  pub(crate) fn is_focus_within(
+    &self,
+    ancestor: FocusId,
+    focused: FocusId,
+  ) -> bool {
+    if ancestor == focused {
+      return true;
+    }
+    let Some(mut node_id) = self.focusable_node_id(focused) else {
+      return false;
+    };
+    while let Some(parent_id) = self.node(node_id).parent {
+      if self.node(parent_id).focus_id == Some(ancestor) {
+        return true;
+      }
+      node_id = parent_id;
+    }
+    false
   }
 
   pub(crate) fn on_key_down(&mut self, listener: KeyListener<KeyDownEvent>) {
@@ -178,17 +194,23 @@ impl DispatchTree {
   fn active_contexts(
     &self,
     focused_node_id: DispatchNodeId,
-  ) -> SmallVec<[DispatchContextEntry; 4]> {
+  ) -> (SmallVec<[DispatchContextEntry; 4]>, SmallVec<[usize; 4]>) {
     let mut contexts = SmallVec::new();
+    let mut boundaries = SmallVec::new();
     for node_id in self.dispatch_path(focused_node_id) {
-      if let Some(context) = self.node(node_id).context.as_ref() {
+      if let Some(context) = self.node(node_id).context.as_ref()
+        && !context.0.is_empty()
+      {
         contexts.extend(context.0.iter().cloned());
+        boundaries.push(contexts.len());
       }
     }
-    contexts
+    (contexts, boundaries)
   }
   pub(crate) fn set_active_contexts(&mut self, contexts: &[Arc<str>]) {
-    let node_id = self.active_node_id().unwrap();
+    let node_id = self
+      .active_node_id()
+      .expect("dispatch tree has an active node");
     let node_context = self.nodes[node_id].context.get_or_insert_default();
 
     for src in contexts {
@@ -204,7 +226,6 @@ impl DispatchTree {
         }
       }
     }
-    self.context_stack.push(node_context.clone());
   }
 
   fn active_node_id(&self) -> Option<DispatchNodeId> {
@@ -322,7 +343,9 @@ pub(crate) struct DispatchContextEntry {
 }
 
 #[derive(Debug)]
-pub(crate) enum DispatchPhase {
+#[derive(Clone, Copy)]
+#[derive(PartialEq, Eq)]
+pub enum DispatchPhase {
   Capture,
   Bubble,
 }
@@ -332,4 +355,21 @@ pub(crate) enum DispatchKeystrokeResult {
   Match(Box<dyn Action>),
   Pending,
   Nope,
+}
+
+fn binding_specificity(
+  binding: &Keybind,
+  contexts: &[DispatchContextEntry],
+  boundaries: &[usize],
+) -> (usize, bool) {
+  if !binding.has_context() {
+    return (0, false);
+  }
+  for idx in (0..boundaries.len()).rev() {
+    let prev_len = idx.checked_sub(1).map_or(0, |prev| boundaries[prev]);
+    if !binding.matches_contexts(&contexts[..prev_len]) {
+      return (idx + 1, true);
+    }
+  }
+  (0, true)
 }

@@ -63,12 +63,12 @@ impl Input {
   }
 
   #[must_use]
-  pub fn tab_index(mut self, tab_index: isize) -> Self {
+  pub const fn tab_index(mut self, tab_index: isize) -> Self {
     self.tab_index = tab_index;
     self
   }
   #[must_use]
-  pub fn disabled(mut self, disabled: bool) -> Self {
+  pub const fn disabled(mut self, disabled: bool) -> Self {
     self.disabled = disabled;
     self
   }
@@ -76,7 +76,7 @@ impl Input {
 impl RenderOnce for Input {
   fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let state = self.state.read(cx);
-    window.handle_input(&state.focus_handle, self.state.clone());
+    let disabled = self.disabled || state.disabled;
     let style = self.style.clone();
 
     div()
@@ -87,7 +87,7 @@ impl RenderOnce for Input {
       .key_context(KEY_CONTEXT)
       .track_focus(&state.focus_handle)
       .tab_index(self.tab_index)
-      .when(!state.disabled, |this| {
+      .when(!disabled, |this| {
         this
           .on_action(window.listener(&self.state, InputState::delete))
           .on_action(window.listener(&self.state, InputState::move_left))
@@ -105,10 +105,14 @@ impl RenderOnce for Input {
           .min_h(3.)
           .track_scroll(&state.scroll_handle)
           .child(InputContent {
+            focus_handle: state.focus_handle.clone(),
+            input: self.state.clone(),
+            disabled,
             text: state.text.to_string(),
             cursors: smallvec![Cursor {
               pos: state.cursor_pos,
-              visible: state.cursor.read(cx).visible
+              visible: !disabled
+                && state.cursor.read(cx).visible
                 && state.focus_handle.is_focused(window),
               style: CursorStyle::Underscore,
             }],
@@ -136,8 +140,7 @@ pub struct InputState {
 }
 impl InputState {
   pub fn new(cx: &mut Context<Self>) -> Self {
-    let mut focus_handle = cx.focus_handle();
-    focus_handle.tab_stop(true);
+    let focus_handle = cx.focus_handle().tab_stop(true);
     let cursor_blinker = cx.new_entity(CursorBlinking::new);
     let scroll_handle =
       ScrollHandle::new([taffy::Overflow::Scroll, taffy::Overflow::Hidden]);
@@ -275,7 +278,7 @@ impl InputHandler for InputState {
     self.text.insert(self.cursor_pos, str);
     self.cursor_pos += str.chars().count();
     self.ensure_cursor_visible();
-    window.dirty = true;
+    window.mark_dirty();
   }
   fn selected_text(
     &mut self,
@@ -311,6 +314,9 @@ pub enum InputEvent {
 
 #[derive(Debug)]
 pub struct InputContent {
+  focus_handle: FocusHandle,
+  input: Entity<InputState>,
+  disabled: bool,
   pub(crate) text: String,
   cursors: SmallVec<[Cursor; 2]>,
 }
@@ -332,9 +338,12 @@ impl Element for InputContent {
     &mut self,
     _: crate::Rect,
     (): &mut Self::RequestLayoutState,
-    _: &mut Window,
+    window: &mut Window,
     _: &mut App,
   ) -> Self::PreRenderState {
+    if !self.disabled {
+      window.handle_input(&self.focus_handle, self.input.clone());
+    }
   }
   fn render(
     &mut self,

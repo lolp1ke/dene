@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dene::{
+  actions,
   app::{AppContext as _, Application, Context},
   color::rgb,
+  dispatch::DispatchPhase,
   element::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StyleableElement as _,
@@ -13,15 +15,39 @@ use dene::{
   },
   entity::Entity,
   focus::FocusHandle,
+  keybind::{Keybind, Keystroke},
   window::{Window, WindowOptions},
 };
+
+actions! {
+  [
+    Quit,
+    FocusNext,
+    FocusPrev,
+  ]
+}
 
 fn main() {
   let app = Application::new();
 
   app.run(|cx| {
-    cx.open_window(WindowOptions::default(), |_, cx| {
-      cx.new_entity(Backgrounds::new)
+    cx.bind_keys([
+      Keybind::new(
+        Quit,
+        [Keystroke::parse("ctrl-;"), Keystroke::parse("ctrl-q")],
+        None,
+      ),
+      Keybind::new(FocusNext, [Keystroke::parse("tab")], None),
+      Keybind::new(FocusPrev, [Keystroke::parse("shift-tab")], None),
+    ]);
+    cx.on_action(|_: &Quit, phase, cx| {
+      if phase == DispatchPhase::Bubble {
+        cx.quit();
+      }
+    });
+
+    cx.open_window(WindowOptions::default(), |window, cx| {
+      cx.new_entity(|cx| Backgrounds::new(window, cx))
     });
   });
 }
@@ -33,9 +59,12 @@ struct Backgrounds {
 }
 
 impl Backgrounds {
-  fn new(cx: &mut Context<Self>) -> Self {
+  fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    let panel_focus = cx.focus_handle();
+    panel_focus.focus(window);
+
     Self {
-      panel_focus: cx.focus_handle(),
+      panel_focus,
       input: cx.new_entity(InputState::new),
       scroll: UniformListScrollHandle::new(),
     }
@@ -50,6 +79,8 @@ impl Render for Backgrounds {
   ) -> impl IntoElement {
     div()
       .size_full()
+      .on_action(|_: &FocusNext, window, _| window.focus_next())
+      .on_action(|_: &FocusPrev, window, _| window.focus_prev())
       .flex()
       .flex_col()
       .p(1.)

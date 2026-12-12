@@ -46,7 +46,7 @@ where
   }
 
   #[must_use]
-  pub fn separator(mut self, separator: bool) -> Self {
+  pub const fn separator(mut self, separator: bool) -> Self {
     self.separator = separator;
     self
   }

@@ -12,6 +12,10 @@ pub struct AnyView {
   render: fn(&Self, &mut Window, &mut App) -> AnyElement,
 }
 impl AnyView {
+  pub(crate) fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+    (self.render)(self, window, cx)
+  }
+
   fn downcast<E>(self) -> Option<Entity<E>>
   where
     E: 'static,

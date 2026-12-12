@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dene::{
+  actions,
   app::{AppContext as _, Application, Context},
+  dispatch::DispatchPhase,
   element::{IntoElement, ParentElement as _, Render, StyleableElement as _},
   elements::{
     Axis, ScrollAlignment, UniformList, UniformListScrollHandle, div,
   },
+  keybind::{Keybind, Keystroke},
   window::{Window, WindowOptions},
 };
+
+actions! {
+  [
+    Quit,
+  ]
+}
 
 fn main() {
   let app = Application::new();
 
   app.run(|cx| {
+    cx.bind_key(Keybind::new(
+      Quit,
+      [Keystroke::parse("ctrl-;"), Keystroke::parse("ctrl-q")],
+      None,
+    ));
+    cx.on_action(|_: &Quit, phase, cx| {
+      if phase == DispatchPhase::Bubble {
+        cx.quit();
+      }
+    });
+
     cx.open_window(WindowOptions::default(), |_, cx| {
       cx.new_entity(|_| {
         let vertical = UniformListScrollHandle::new();

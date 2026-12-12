@@ -12,10 +12,10 @@ use std::{
 pub use dene_macros::IntoElement;
 
 use crate::{
-  Action, App, Context, DispatchNodeId, DispatchPhase, FocusHandle, FocusNext,
-  FocusPrev, Hitbox, KeyDownEvent, KeyUpEvent, MouseButton,
-  MouseButtonDownEvent, MouseButtonUpEvent, Pos, Rect, Refine as _, Rgb,
-  ScrollHandle, ScrollWheelEvent, StyleRefinement, Window,
+  Action, App, Context, DispatchNodeId, DispatchPhase, FocusHandle, Hitbox,
+  KeyDownEvent, KeyUpEvent, MouseButton, MouseButtonDownEvent,
+  MouseButtonUpEvent, Pos, Rect, Refine as _, Rgb, ScrollHandle,
+  ScrollWheelEvent, StyleRefinement, Window,
 };
 
 pub trait Render: 'static + Sized {
@@ -383,16 +383,27 @@ type KeyUpListener =
 type ActionListener =
   Box<dyn 'static + Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)>;
 
+#[derive(Debug)]
+#[derive(Clone, Copy)]
+#[derive(PartialEq, Eq)]
+#[derive(Default)]
+pub(crate) enum TabStop {
+  #[default]
+  Inherit,
+  Enabled,
+  Disabled,
+}
+
 #[derive(derive_more::Debug)]
 #[derive(Default)]
 pub struct Interactivity {
   pub(crate) tracking_focus_handle: Option<FocusHandle>,
   pub(crate) scroll_offset: Option<Rc<RefCell<Pos>>>,
   pub(crate) tracking_scroll_handle: Option<ScrollHandle>,
-  pub(crate) focusable: bool,
   pub(crate) key_contexts: Vec<Arc<str>>,
   pub(crate) tab_index: Option<isize>,
-  pub(crate) tab_stop: bool,
+  pub(crate) tab_group: Option<isize>,
+  pub(crate) tab_stop: TabStop,
 
   #[debug(skip)]
   pub(crate) base_style: StyleRefinement,
@@ -466,15 +477,6 @@ impl Interactivity {
     for (action_ty_id, listener) in action_listeners {
       window.on_action(action_ty_id, listener);
     }
-
-    window.on_action(FocusNext.type_id(), |_, _, window, cx| {
-      window.focus_next();
-      cx.propagate_event = false;
-    });
-    window.on_action(FocusPrev.type_id(), |_, _, window, cx| {
-      window.focus_prev();
-      cx.propagate_event = false;
-    });
   }
 
   fn on_scroll_wheel<F>(&mut self, listener: F)
@@ -623,19 +625,29 @@ pub trait InteractiveElement: Sized {
   #[must_use]
   fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
     self.interactivity().tracking_focus_handle = Some(focus_handle.clone());
-    self.interactivity().focusable = true;
     self
   }
   #[must_use]
   fn tab_index(mut self, tab_index: isize) -> Self {
-    self.interactivity().focusable = true;
-    self.interactivity().tab_index = Some(tab_index);
-    self.interactivity().tab_stop = true;
+    let interactivity = self.interactivity();
+    interactivity.tab_index = Some(tab_index);
+    if interactivity.tab_stop == TabStop::Inherit {
+      interactivity.tab_stop = TabStop::Enabled;
+    }
+    self
+  }
+  #[must_use]
+  fn tab_group(mut self, tab_index: isize) -> Self {
+    self.interactivity().tab_group = Some(tab_index);
     self
   }
   #[must_use]
   fn tab_stop(mut self, tab_stop: bool) -> Self {
-    self.interactivity().tab_stop = tab_stop;
+    self.interactivity().tab_stop = if tab_stop {
+      TabStop::Enabled
+    } else {
+      TabStop::Disabled
+    };
     self
   }
   #[must_use]
@@ -746,7 +758,6 @@ pub trait InteractiveElement: Sized {
   where
     F: FnOnce(StyleRefinement) -> StyleRefinement,
   {
-    self.interactivity().focusable = true;
     let refinement = refine(StyleRefinement::default());
     self.interactivity().focus_style.refine(&refinement);
     self

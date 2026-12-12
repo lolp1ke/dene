@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dene::{
+  actions,
   app::{App, AppContext as _, Application, Context},
   color::rgb,
+  dispatch::DispatchPhase,
   element::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StyleableElement as _,
@@ -13,15 +15,39 @@ use dene::{
   },
   entity::Entity,
   focus::{FocusHandle, Focusable},
+  keybind::{Keybind, Keystroke},
   window::{Window, WindowOptions},
 };
+
+actions! {
+  [
+    Quit,
+    FocusNext,
+    FocusPrev,
+  ]
+}
 
 fn main() {
   let app = Application::new();
 
   app.run(|cx| {
-    cx.open_window(WindowOptions::default(), |_window, cx| {
-      cx.new_entity(HelloWorld::new)
+    cx.bind_keys([
+      Keybind::new(
+        Quit,
+        [Keystroke::parse("ctrl-;"), Keystroke::parse("ctrl-q")],
+        None,
+      ),
+      Keybind::new(FocusNext, [Keystroke::parse("tab")], None),
+      Keybind::new(FocusPrev, [Keystroke::parse("shift-tab")], None),
+    ]);
+    cx.on_action(|_: &Quit, phase, cx| {
+      if phase == DispatchPhase::Bubble {
+        cx.quit();
+      }
+    });
+
+    cx.open_window(WindowOptions::default(), |window, cx| {
+      cx.new_entity(|cx| HelloWorld::new(window, cx))
     });
   });
 }
@@ -34,10 +60,11 @@ struct HelloWorld {
   search: String,
 }
 impl HelloWorld {
-  fn new(cx: &mut Context<Self>) -> Self {
+  fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     let this = cx.entity();
     let input = cx.new_entity(InputState::new);
     let input2 = cx.new_entity(InputState::new);
+    window.focus(&input.focus_handle(cx));
 
     cx.on_event(&input, {
       let this = this.clone();
@@ -72,6 +99,8 @@ impl Render for HelloWorld {
       .size_full()
       .track_focus(&self.focus_handle)
       .tab_stop(true)
+      .on_action(|_: &FocusNext, window, _| window.focus_next())
+      .on_action(|_: &FocusPrev, window, _| window.focus_prev())
       .flex()
       .flex_col()
       .gap_y(3.)

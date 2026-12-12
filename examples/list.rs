@@ -3,8 +3,10 @@
 use std::{rc::Rc, sync::Arc};
 
 use dene::{
+  actions,
   app::{App, AppContext as _, Application, Context},
   color::rgb,
+  dispatch::DispatchPhase,
   element::{
     ElementExt as _, IntoElement, ParentElement as _, Render, RenderOnce,
     StyleableElement as _,
@@ -14,13 +16,32 @@ use dene::{
     list::{List, ListAdapter, ListEvent, ListItem, ListItemState, ListState},
   },
   entity::Entity,
+  focus::Focusable as _,
+  keybind::{Keybind, Keystroke},
   window::{Window, WindowOptions},
 };
+
+actions! {
+  [
+    Quit,
+  ]
+}
 
 fn main() {
   let app = Application::new();
 
   app.run(move |cx| {
+    cx.bind_key(Keybind::new(
+      Quit,
+      [Keystroke::parse("ctrl-;"), Keystroke::parse("ctrl-q")],
+      None,
+    ));
+    cx.on_action(|_: &Quit, phase, cx| {
+      if phase == DispatchPhase::Bubble {
+        cx.quit();
+      }
+    });
+
     cx.open_window(WindowOptions::default(), move |window, cx| {
       cx.new_entity(|cx| ListExample::new(window, cx))
     });
@@ -91,6 +112,8 @@ impl ListExample {
       true
     });
 
+    window.focus(&list_state.focus_handle(cx));
+
     Self {
       list_state,
       status: "".into(),
@@ -107,9 +130,7 @@ impl Render for ListExample {
       .size_full()
       .flex()
       .flex_col()
-      .child(
-        "up/down: move | return: submit | esc: clear | ctrl-; ctrl-q: quit",
-      )
+      .child("up/down: move | return: submit | esc: clear | ctrl-q: quit")
       .child(
         div()
           .flex_grow(1.)

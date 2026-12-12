@@ -2,6 +2,7 @@
 
 use std::{
   collections::BTreeSet,
+  ops::Bound,
   sync::{
     Arc,
     atomic::{self, AtomicUsize},
@@ -28,8 +29,6 @@ pub struct FocusHandle {
   pub(crate) id: FocusId,
   #[debug(skip)]
   pub(crate) focus_map: FocusMap,
-  pub(crate) tab_index: isize,
-  pub(crate) tab_stop: bool,
 }
 impl FocusHandle {
   pub(crate) fn new(focus_map: &FocusMap) -> Self {
@@ -41,53 +40,82 @@ impl FocusHandle {
     Self {
       id,
       focus_map: focus_map.clone(),
-      tab_index: 0,
-      tab_stop: false,
     }
   }
-  pub(crate) fn tab_index(&mut self, tab_index: isize) {
+
+  #[must_use]
+  pub fn tab_index(self, tab_index: isize) -> Self {
     if let Some(focus_ref) = self.focus_map.write().get_mut(self.id) {
       focus_ref.tab_index = tab_index;
     }
-    self.tab_index = tab_index;
+    self
   }
-  pub(crate) fn tab_stop(&mut self, tab_stop: bool) {
+
+  #[must_use]
+  pub fn tab_stop(self, tab_stop: bool) -> Self {
     if let Some(focus_ref) = self.focus_map.write().get_mut(self.id) {
       focus_ref.tab_stop = tab_stop;
     }
-    self.tab_stop = tab_stop;
+    self
   }
 
-  pub(crate) fn is_focused(&self, window: &Window) -> bool {
-    window.focus == Some(self.id)
+  pub fn focus(&self, window: &mut Window) {
+    window.focus(self);
+  }
+
+  #[must_use]
+  pub fn is_focused(&self, window: &Window) -> bool {
+    window.is_focused(self)
+  }
+
+  #[must_use]
+  pub fn contains_focused(&self, window: &Window) -> bool {
+    window.contains_focused(self)
+  }
+
+  pub(crate) fn tab_settings(&self) -> (isize, bool) {
+    let map = self.focus_map.read();
+    let focus_ref = map
+      .get(self.id)
+      .expect("focus handle slot exists while handle is live");
+    (focus_ref.tab_index, focus_ref.tab_stop)
   }
 }
+impl PartialEq for FocusHandle {
+  fn eq(&self, other: &Self) -> bool {
+    self.id == other.id
+  }
+}
+impl Eq for FocusHandle {}
 impl Clone for FocusHandle {
   fn clone(&self) -> Self {
     self
       .focus_map
       .read()
       .get(self.id)
-      .unwrap()
+      .expect("focus handle slot exists while handle is live")
       .rc
-      .fetch_add(1, atomic::Ordering::SeqCst);
+      .fetch_add(1, atomic::Ordering::Relaxed);
     Self {
       id: self.id,
       focus_map: self.focus_map.clone(),
-      tab_index: self.tab_index,
-      tab_stop: self.tab_stop,
     }
   }
 }
 impl Drop for FocusHandle {
   fn drop(&mut self) {
-    self
-      .focus_map
-      .read()
-      .get(self.id)
-      .unwrap()
-      .rc
-      .fetch_sub(1, atomic::Ordering::SeqCst);
+    let should_remove = {
+      let map = self.focus_map.read();
+      map
+        .get(self.id)
+        .expect("focus handle slot exists while handle is live")
+        .rc
+        .fetch_sub(1, atomic::Ordering::AcqRel)
+        == 1
+    };
+    if should_remove {
+      self.focus_map.write().remove(self.id);
+    }
   }
 }
 
@@ -108,38 +136,41 @@ pub(crate) struct FocusRef {
 #[derive(Default)]
 pub(crate) struct FocusTabStopMap {
   current_path: TabStopPath,
-  insertion_history: Vec<TabStopOperation>,
+  handles: Vec<FocusHandle>,
   by_id: FxHashMap<FocusId, TabStopNode>,
   order: BTreeSet<TabStopNode>,
 }
 impl FocusTabStopMap {
   pub(crate) fn start_group(&mut self, tab_index: isize) {
-    self
-      .insertion_history
-      .push(TabStopOperation::TabGroup(tab_index));
     self.current_path.0.push(tab_index);
   }
   pub(crate) fn end_group(&mut self) {
-    self.insertion_history.push(TabStopOperation::TabGroupEnd);
     self.current_path.0.pop();
   }
-  pub(crate) fn insert(&mut self, focus_handle: &FocusHandle) {
-    self
-      .insertion_history
-      .push(TabStopOperation::Handle(focus_handle.clone()));
+  pub(crate) fn insert(
+    &mut self,
+    focus_handle: &FocusHandle,
+    tab_index: isize,
+    tab_stop: bool,
+  ) {
+    if let Some(prev) = self.by_id.remove(&focus_handle.id) {
+      self.order.remove(&prev);
+    }
+    let node_idx = self.handles.len();
+    self.handles.push(focus_handle.clone());
     let mut path = self.current_path.clone();
-    path.0.push(focus_handle.tab_index);
-    let order = TabStopNode {
+    path.0.push(tab_index);
+    let node = TabStopNode {
       path,
-      node_idx: self.insertion_history.len() - 1,
-      tab_stop: focus_handle.tab_stop,
+      node_idx,
+      tab_stop,
     };
-    self.by_id.insert(focus_handle.id, order.clone());
-    self.order.insert(order);
+    self.by_id.insert(focus_handle.id, node.clone());
+    self.order.insert(node);
   }
   pub(crate) fn clear(&mut self) {
     self.current_path.0.clear();
-    self.insertion_history.clear();
+    self.handles.clear();
     self.by_id.clear();
     self.order.clear();
   }
@@ -149,83 +180,48 @@ impl FocusTabStopMap {
     focused_id: Option<&FocusId>,
   ) -> Option<FocusHandle> {
     let Some(focused_id) = focused_id else {
-      let first = self.order.first()?;
-      if first.tab_stop {
-        return self.focus_handle_for_order(first);
-      }
-
       return self
-        ._next(first)
-        .and_then(|node| self.focus_handle_for_order(node));
+        .order
+        .iter()
+        .find(|node| node.tab_stop)
+        .map(|node| self.handles[node.node_idx].clone());
     };
 
-    let Some(node) = self.tab_node_for_focus_id(*focused_id) else {
+    let Some(node) = self.by_id.get(focused_id) else {
       return self.next(None);
     };
 
-    if let Some(item) = self._next(node) {
-      self.focus_handle_for_order(item)
-    } else {
-      self.next(None)
-    }
+    self
+      .order
+      .range((Bound::Excluded(node), Bound::Unbounded))
+      .find(|node| node.tab_stop)
+      .map(|node| self.handles[node.node_idx].clone())
+      .or_else(|| self.next(None))
   }
   pub(crate) fn prev(
     &self,
     focused_id: Option<&FocusId>,
   ) -> Option<FocusHandle> {
     let Some(focused_id) = focused_id else {
-      let last = self.order.last()?;
-      if last.tab_stop {
-        return self.focus_handle_for_order(last);
-      }
-
       return self
-        ._prev(last)
-        .and_then(|node| self.focus_handle_for_order(node));
+        .order
+        .iter()
+        .rev()
+        .find(|node| node.tab_stop)
+        .map(|node| self.handles[node.node_idx].clone());
     };
 
-    let Some(node) = self.tab_node_for_focus_id(*focused_id) else {
+    let Some(node) = self.by_id.get(focused_id) else {
       return self.prev(None);
     };
 
-    if let Some(item) = self._prev(node) {
-      self.focus_handle_for_order(item)
-    } else {
-      self.prev(None)
-    }
-  }
-
-  fn _next(&self, node: &TabStopNode) -> Option<&TabStopNode> {
-    self.order.range(node..).skip(1).find(|node| node.tab_stop)
-    // self.order.range(node..).skip(1).next()
-  }
-  fn _prev(&self, node: &TabStopNode) -> Option<&TabStopNode> {
-    self.order.range(..node).rev().find(|node| node.tab_stop)
-    // self.order.range(..node).rev().next()
-  }
-
-  fn tab_node_for_focus_id(&self, focused_id: FocusId) -> Option<&TabStopNode> {
-    self.by_id.get(&focused_id)
-  }
-  fn focus_handle_for_order(&self, order: &TabStopNode) -> Option<FocusHandle> {
-    self.insertion_history[order.node_idx]
-      .focus_handle()
-      .clone()
-  }
-}
-
-#[derive(Debug)]
-enum TabStopOperation {
-  Handle(FocusHandle),
-  TabGroup(isize),
-  TabGroupEnd,
-}
-impl TabStopOperation {
-  fn focus_handle(&self) -> Option<FocusHandle> {
-    match self {
-      Self::Handle(handle) => Some(handle.clone()),
-      _ => None,
-    }
+    self
+      .order
+      .range(..node)
+      .rev()
+      .find(|node| node.tab_stop)
+      .map(|node| self.handles[node.node_idx].clone())
+      .or_else(|| self.prev(None))
   }
 }
 
@@ -237,12 +233,17 @@ struct TabStopPath(SmallVec<[isize; 8]>);
 
 #[derive(Debug)]
 #[derive(Clone)]
-#[derive(PartialEq, Eq)]
 struct TabStopNode {
   path: TabStopPath,
   node_idx: usize,
   tab_stop: bool,
 }
+impl PartialEq for TabStopNode {
+  fn eq(&self, other: &Self) -> bool {
+    self.path == other.path && self.node_idx == other.node_idx
+  }
+}
+impl Eq for TabStopNode {}
 impl PartialOrd for TabStopNode {
   fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
     Some(self.cmp(other))

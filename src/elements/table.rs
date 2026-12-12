@@ -100,7 +100,7 @@ where
           if is_horizontal
             && scroll_horizontal(&horizontal_scroll, event.scroll_delta)
           {
-            window.dirty = true;
+            window.mark_dirty();
             cx.propagate_event = false;
           }
         })

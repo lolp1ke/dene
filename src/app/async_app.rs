@@ -19,7 +19,7 @@ pub struct AsyncApp {
 impl AsyncApp {
   /// # Panics
   ///
-  /// panics when app already closed
+  /// panics when app is already closed.
   #[must_use]
   pub fn app(&self) -> Rc<RefCell<App>> {
     self.app.upgrade().expect("app is already been dropped")

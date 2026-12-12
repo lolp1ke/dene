@@ -366,10 +366,10 @@ impl Element for UniformList {
 
     for index in range {
       let (mut item, node_id) = if index == measure_index {
-        if !measured_handlers.is_empty() {
-          window.next_frame.input_handlers =
-            std::mem::take(&mut measured_handlers);
-        }
+        window
+          .next_frame
+          .input_handlers
+          .extend(measured_handlers.drain());
         measured.take().unwrap()
       } else {
         let mut item = self.slot(items.next().unwrap(), viewport);
@@ -434,7 +434,7 @@ impl Element for UniformList {
         && hitbox.contains(event.pos)
         && handle.0.borrow_mut().scroll(event.scroll_delta)
       {
-        window.dirty = true;
+        window.mark_dirty();
         cx.propagate_event = false;
       }
     });

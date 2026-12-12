@@ -51,6 +51,7 @@ impl<E> Entity<E> {
   where
     E: 'static,
   {
+    cx.record_rendered_entity(self.id());
     cx.entities.read(self)
   }
   pub fn update<C, F, R>(&self, cx: &mut C, f: F) -> R

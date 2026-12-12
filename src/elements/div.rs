@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 use crate::{
   AnyElement, App, Element, Hitbox, InteractiveElement, Interactivity,
   IntoElement, ParentElement, Pos, Rect, Refine as _, Size, Style,
-  StyleRefinement, StyleableElement, Window, get_terminal,
+  StyleRefinement, StyleableElement, TabStop, Window, get_terminal,
 };
 
 #[doc(hidden)]
@@ -29,23 +29,6 @@ impl Element for Div {
     window: &mut Window,
     cx: &mut App,
   ) -> (taffy::NodeId, Self::RequestLayoutState) {
-    if self.interactivity.focusable
-      && self.interactivity.tracking_focus_handle.is_none()
-    {
-      let mut focus_handle = cx.focus_handle();
-      if let Some(tab_index) = self.interactivity.tab_index {
-        focus_handle.tab_index(tab_index);
-      }
-      focus_handle.tab_stop(self.interactivity.tab_stop);
-      self.interactivity.tracking_focus_handle = Some(focus_handle);
-    }
-
-    if let Some(focus_handle) =
-      self.interactivity.tracking_focus_handle.as_ref()
-    {
-      window.set_default_focus(focus_handle);
-    }
-
     let mut style = Style::default();
     style.refine(&self.interactivity.base_style);
     if self
@@ -90,6 +73,10 @@ impl Element for Div {
     window: &mut Window,
     cx: &mut App,
   ) -> Self::PreRenderState {
+    if matches!(request_layout.style.display, taffy::Display::None) {
+      return None;
+    }
+
     if let Some(focus_handle) =
       self.interactivity.tracking_focus_handle.as_ref()
     {
@@ -145,10 +132,6 @@ impl Element for Div {
       }
     };
 
-    if matches!(request_layout.style.display, taffy::Display::None) {
-      return None;
-    }
-
     for child in &mut self.children {
       child.pre_render(window, cx);
     }
@@ -171,16 +154,20 @@ impl Element for Div {
       get_terminal().write().fill_background(bounds, bg);
     }
 
-    let mut tab_index = None;
-    if self.interactivity.tab_stop {
-      tab_index = self.interactivity.tab_index;
-    }
     if let Some(focus_handle) =
-      self.interactivity.tracking_focus_handle.as_mut()
+      self.interactivity.tracking_focus_handle.as_ref()
     {
-      focus_handle.tab_index(self.interactivity.tab_index.unwrap_or(0));
-      focus_handle.tab_stop(self.interactivity.tab_stop);
-      window.next_frame.tab_stop_map.insert(focus_handle);
+      let (handle_tab_index, handle_tab_stop) = focus_handle.tab_settings();
+      let tab_index = self.interactivity.tab_index.unwrap_or(handle_tab_index);
+      let tab_stop = match self.interactivity.tab_stop {
+        TabStop::Inherit => handle_tab_stop,
+        TabStop::Enabled => true,
+        TabStop::Disabled => false,
+      };
+      window
+        .next_frame
+        .tab_stop_map
+        .insert(focus_handle, tab_index, tab_stop);
     }
 
     let scroll_offset = self
@@ -224,7 +211,16 @@ impl Element for Div {
       get_terminal().write().push_clip_axes(clip, clip_x, clip_y);
     }
 
-    window.with_tab_group(tab_index, |window| {
+    if let Some(focus_handle) =
+      self.interactivity.tracking_focus_handle.as_ref()
+    {
+      window
+        .next_frame
+        .focus_hitboxes
+        .push((hitbox.clone(), focus_handle.clone()));
+    }
+
+    window.with_tab_group(self.interactivity.tab_group, |window| {
       self.interactivity.apply_mouse_listeners(&hitbox, window);
       self.interactivity.apply_keyboard_listeners(window);
       let old_offset = {
