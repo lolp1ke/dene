@@ -1375,6 +1375,11 @@ pub trait StyleableElement: Sized {
     self.style().background = Some(background);
     self
   }
+  #[must_use]
+  fn fg(mut self, foreground: Rgb) -> Self {
+    self.style().foreground = Some(foreground);
+    self
+  }
 
   #[must_use]
   fn grid_rows(mut self, rows: u16) -> Self {

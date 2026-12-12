@@ -14,8 +14,9 @@ use dene::{
   elements::{
     Div, div,
     table::{
-      Column, ColumnFixed, ColumnGroup, ColumnSort, SelectionMode, Table,
-      TableAdapter, TableEvent, TableState,
+      Column, ColumnFixed, ColumnGroup, ColumnSort, ColumnWidth, SelectionMode,
+      Table, TableAdapter, TableCellState, TableEvent, TableHeaderState,
+      TableSelection, TableState,
     },
   },
   entity::Entity,
@@ -31,12 +32,23 @@ actions! {
   ]
 }
 
-const BG_TABLE: u32 = 0x222222;
-const BG_BUTTON: u32 = 0x0000ff;
-const BG_BUTTON_ACTIVE: u32 = 0xff0000;
-const BG_HEADER_FIXED: u32 = 0xff00ff;
-const BG_HEADER_SCROLL: u32 = 0x00ffff;
-const BG_ROW_SELECTED: u32 = 0x00ff00;
+const BG_APP: u32 = 0x11141c;
+const BG_TABLE: u32 = 0x181c26;
+const BG_BUTTON: u32 = 0x262d3d;
+const BG_BUTTON_ACTIVE: u32 = 0x9e3b4f;
+const BG_HEADER_FIXED: u32 = 0x2a3142;
+const BG_HEADER_SCROLL: u32 = 0x212736;
+const BG_HEADER_ACTIVE: u32 = 0x33415c;
+const BG_HEADER_SELECTED: u32 = 0x3b6e8c;
+const BG_SELECTED: u32 = 0x2d6a4f;
+const BG_CONFIRMED: u32 = 0x5c3d6e;
+const BG_CROSSHAIR: u32 = 0x232a3b;
+
+const FG_TEXT: u32 = 0xe6edf3;
+const FG_MUTED: u32 = 0x8b949e;
+const FG_ACCENT: u32 = 0x79c0ff;
+const FG_BORDER: u32 = 0x3b4459;
+const FG_SELECTED: u32 = 0xffffff;
 
 const CATALOG_SEEDS: &[CatalogSeed] = &[
   CatalogSeed {
@@ -250,38 +262,28 @@ impl TableExample {
   fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     let this = cx.entity();
     let table_state = cx.new_entity(|cx| {
-      let mut state = TableState::new(CatalogAdapter::new(), window, cx);
-      state.set_selection_mode(SelectionMode::Row);
-      state
+      TableState::new(CatalogAdapter::new(), window, cx)
+        .with_selection_mode(SelectionMode::Row)
     });
 
     cx.on_event(&table_state, {
       let this = this.clone();
-      let table = table_state.clone();
       move |_, event: &TableEvent, cx| {
-        let (last_event, selected_row): (Arc<str>, Option<Option<usize>>) =
-          match *event {
-            TableEvent::SelectedRow(row) => (
-              format!("event: selected row {}", row).into(),
-              Some(Some(row)),
-            ),
-            TableEvent::SelectedColumn(col) => {
-              (format!("event: selected col {}", col).into(), None)
-            }
-            TableEvent::SelectedCell(row, col) => (
-              format!("event: selected cell ({}, {})", row, col).into(),
-              Some(Some(row)),
-            ),
-            TableEvent::ClearSelection => {
-              ("event: clear selection".into(), Some(None))
-            }
-          };
-
-        if let Some(row) = selected_row {
-          table.update(cx, |state, _| {
-            state.adapter_mut().selected_row = row;
-          });
-        }
+        let last_event: Arc<str> = match *event {
+          TableEvent::SelectedRow(row) => {
+            format!("event: selected row {}", row).into()
+          }
+          TableEvent::SelectedColumn(col) => {
+            format!("event: selected col {}", col).into()
+          }
+          TableEvent::SelectedCell(row, col) => {
+            format!("event: selected cell ({}, {})", row, col).into()
+          }
+          TableEvent::Submit(idx) => {
+            format!("event: submitted ({}, {})", idx.row, idx.col).into()
+          }
+          TableEvent::ClearSelection => "event: clear selection".into(),
+        };
 
         this.update(cx, |this, cx| {
           this.status = last_event;
@@ -328,11 +330,7 @@ impl TableExample {
       move |cx| {
         table.update(cx, |state, cx| {
           let next = !state.adapter().is_empty;
-          let adapter = state.adapter_mut();
-          adapter.is_empty = next;
-          if next {
-            adapter.selected_row = None;
-          }
+          state.adapter_mut().is_empty = next;
           cx.notify();
         });
       },
@@ -349,8 +347,7 @@ impl TableExample {
             SelectionMode::Column => SelectionMode::Cell,
             SelectionMode::Cell => SelectionMode::Row,
           };
-          state.set_selection_mode(next);
-          cx.notify();
+          state.set_selection_mode(next, cx);
         });
       },
     );
@@ -364,29 +361,9 @@ impl TableExample {
         });
       });
 
-    let table = self.table_state.clone();
-    let first_btn = toolbar_button("select first", false, move |cx| {
-      table.update(cx, |state, cx| {
-        state.set_selected_row(Some(0), cx);
-      });
-    });
-
-    let table = self.table_state.clone();
-    let last_btn = toolbar_button("select last", false, move |cx| {
-      table.update(cx, |state, cx| {
-        let count = state.adapter().rows_count(cx);
-        if let Some(last) = count.checked_sub(1) {
-          state.set_selected_row(Some(last), cx);
-        }
-      });
-    });
-
-    let table = self.table_state.clone();
-    let clear_btn = toolbar_button("clear", false, move |cx| {
-      table.update(cx, |state, cx| {
-        state.set_selected_row(None, cx);
-      });
-    });
+    let selection_buttons = (rows_count > 0
+      || selection_mode == SelectionMode::Column)
+      .then(|| self.render_selection_buttons());
 
     div()
       .w_full()
@@ -399,9 +376,66 @@ impl TableExample {
       .child(empty_btn)
       .child(mode_btn)
       .child(sort_btn)
-      .when(rows_count > 0, |this| {
-        this.child(first_btn).child(last_btn).child(clear_btn)
-      })
+      .children(selection_buttons)
+  }
+
+  fn render_selection_buttons(&self) -> Div {
+    let table = self.table_state.clone();
+    let first_btn = toolbar_button("select first", false, move |cx| {
+      table.update(cx, |state, cx| match state.selection_mode() {
+        SelectionMode::Row => state.set_selected_row(Some(0), cx),
+        SelectionMode::Column => {
+          if let Some(col) = state.adapter().first_selectable_col() {
+            state.set_selected_column(Some(col), cx);
+          }
+        }
+        SelectionMode::Cell => {
+          if let Some(col) = state.adapter().first_selectable_col() {
+            state.set_selected_cell(Some((0, col)), cx);
+          }
+        }
+      });
+    });
+
+    let table = self.table_state.clone();
+    let last_btn = toolbar_button("select last", false, move |cx| {
+      table.update(cx, |state, cx| match state.selection_mode() {
+        SelectionMode::Row => {
+          let count = state.adapter().rows_count(cx);
+          if let Some(last) = count.checked_sub(1) {
+            state.set_selected_row(Some(last), cx);
+          }
+        }
+        SelectionMode::Column => {
+          if let Some(col) = state.adapter().last_selectable_col() {
+            state.set_selected_column(Some(col), cx);
+          }
+        }
+        SelectionMode::Cell => {
+          let count = state.adapter().rows_count(cx);
+          if let Some(last_row) = count.checked_sub(1)
+            && let Some(col) = state.adapter().last_selectable_col()
+          {
+            state.set_selected_cell(Some((last_row, col)), cx);
+          }
+        }
+      });
+    });
+
+    let table = self.table_state.clone();
+    let clear_btn = toolbar_button("clear", false, move |cx| {
+      table.update(cx, |state, cx| {
+        state.clear_selection(cx);
+      });
+    });
+
+    div()
+      .flex()
+      .flex_row()
+      .gap_x(1.)
+      .child(first_btn)
+      .child(last_btn)
+      .child(clear_btn)
   }
 
   fn render_column_groups(&self, cx: &Context<Self>) -> Div {
@@ -415,6 +449,7 @@ impl TableExample {
       .flex_shrink(0.)
       .gap_x(2.)
       .px(1.)
+      .fg(rgb(FG_MUTED))
       .child(format!("groups ({} cols):", total_span))
       .children(
         groups
@@ -425,11 +460,22 @@ impl TableExample {
 
   fn render_status_bar(&self, cx: &Context<Self>) -> Div {
     let state = self.table_state.read(cx);
-    let rows_count = state.adapter().rows_count(cx);
-    let cols_count = state.adapter().columns_count(cx);
-    let selected = state
-      .selected_row()
-      .map_or_else(|| "none".to_string(), |row| format!("#{}", row + 1));
+    let adapter = state.adapter();
+    let rows_count = adapter.rows_count(cx);
+    let cols_count = adapter.columns_count(cx);
+    let selected = match state.selection() {
+      Some(TableSelection::Row(row)) => format!("row #{}", row + 1),
+      Some(TableSelection::Column(col)) => format!(
+        "col {}",
+        adapter.columns.get(col).map_or("?", |spec| spec.name)
+      ),
+      Some(TableSelection::Cell { row, col }) => format!(
+        "cell (#{}, {})",
+        row + 1,
+        adapter.columns.get(col).map_or("?", |spec| spec.name)
+      ),
+      None => "none".to_string(),
+    };
     let mode = selection_mode_label(state.selection_mode());
     let visible_rows = state.visible_rows();
     let visible_cols = state.visible_columns();
@@ -441,8 +487,9 @@ impl TableExample {
       .flex_shrink(0.)
       .justify_between()
       .px(1.)
+      .fg(rgb(FG_ACCENT))
       .child(self.status.clone())
-      .child(format!(
+      .child(div().fg(rgb(FG_MUTED)).child(format!(
         "sel: {} | mode: {} | rows: {}..{}/{} | scroll cols: {}..{} (total {})",
         selected,
         mode,
@@ -452,7 +499,7 @@ impl TableExample {
         visible_cols.start,
         visible_cols.end,
         cols_count,
-      ))
+      )))
   }
 }
 impl Render for TableExample {
@@ -469,6 +516,8 @@ impl Render for TableExample {
       .size_full()
       .flex()
       .flex_col()
+      .bg(rgb(BG_APP))
+      .fg(rgb(FG_TEXT))
       .child(toolbar)
       .child(group_bar)
       .child(
@@ -478,7 +527,12 @@ impl Render for TableExample {
           .min_h(0.)
           .w_full()
           .border()
-          .child(Table::new(&self.table_state).bg(rgb(BG_TABLE))),
+          .fg(rgb(FG_BORDER))
+          .child(
+            Table::new(&self.table_state)
+              .bg(rgb(BG_TABLE))
+              .fg(rgb(FG_TEXT)),
+          ),
       )
       .child(status_bar)
   }
@@ -543,7 +597,7 @@ struct CatalogRow {
 struct ColumnSpec {
   key: &'static str,
   name: &'static str,
-  width: u16,
+  width: ColumnWidth,
   min_width: u16,
   max_width: u16,
   align: TextAlign,
@@ -556,7 +610,7 @@ impl ColumnSpec {
     Self {
       key,
       name,
-      width: 0,
+      width: ColumnWidth::Auto,
       min_width: 0,
       max_width: 0,
       align: TextAlign::Left,
@@ -566,7 +620,7 @@ impl ColumnSpec {
     }
   }
 
-  const fn width(mut self, width: u16) -> Self {
+  const fn width(mut self, width: ColumnWidth) -> Self {
     self.width = width;
     self
   }
@@ -603,12 +657,10 @@ impl ColumnSpec {
 
   fn to_column(&self) -> Column {
     let mut column = Column::new(self.key, self.name)
+      .width(self.width)
       .align(self.align)
       .selectable(self.is_selectable);
 
-    if self.width > 0 {
-      column = column.width(self.width);
-    }
     if self.min_width > 0 {
       column = column.min_width(self.min_width);
     }
@@ -632,7 +684,6 @@ struct CatalogAdapter {
   rows: Vec<CatalogRow>,
   is_loading: bool,
   is_empty: bool,
-  selected_row: Option<usize>,
 }
 impl CatalogAdapter {
   fn new() -> Self {
@@ -647,8 +698,15 @@ impl CatalogAdapter {
       rows: build_catalog_rows(),
       is_loading: false,
       is_empty: false,
-      selected_row: None,
     }
+  }
+
+  fn first_selectable_col(&self) -> Option<usize> {
+    self.columns.iter().position(|col| col.is_selectable)
+  }
+
+  fn last_selectable_col(&self) -> Option<usize> {
+    self.columns.iter().rposition(|col| col.is_selectable)
   }
 
   fn active_sort_label(&self) -> String {
@@ -757,6 +815,7 @@ impl TableAdapter for CatalogAdapter {
       .flex()
       .items_center()
       .justify_center()
+      .fg(rgb(FG_ACCENT))
       .child("loading catalog table...")
   }
 
@@ -770,62 +829,95 @@ impl TableAdapter for CatalogAdapter {
       .flex()
       .items_center()
       .justify_center()
+      .fg(rgb(FG_MUTED))
       .child("no catalog rows (click empty to restore)")
   }
 
   fn render_th(
     &mut self,
     col_idx: usize,
+    header_state: TableHeaderState,
     _: &mut Window,
     cx: &mut Context<TableState<Self>>,
   ) -> impl IntoElement {
-    let col = self.column(col_idx, cx);
-    let spec = self.columns.get(col_idx);
-    let sort = spec.and_then(|item| item.sort);
-    let is_fixed = spec.is_some_and(|item| item.fixed.is_some());
-    let bg = if is_fixed {
+    let Some(spec) = self.columns.get(col_idx) else {
+      return div().px(1.).child("---");
+    };
+    let align = spec.align;
+    let sort = spec.sort;
+    let is_fixed = spec.fixed.is_some();
+    let is_selectable = spec.is_selectable;
+    let bg = if header_state.is_selected {
+      rgb(BG_HEADER_SELECTED)
+    } else if header_state.is_confirmed {
+      rgb(BG_CONFIRMED)
+    } else if header_state.has_selected_cell {
+      rgb(BG_HEADER_ACTIVE)
+    } else if is_fixed {
       rgb(BG_HEADER_FIXED)
     } else {
       rgb(BG_HEADER_SCROLL)
     };
+    let fg = if header_state.is_selected || header_state.is_confirmed {
+      rgb(FG_SELECTED)
+    } else if !is_selectable {
+      rgb(FG_MUTED)
+    } else {
+      rgb(FG_ACCENT)
+    };
 
     let label = match sort {
-      Some(sort) => format!("{} {}", col.name(), sort_glyph(sort)),
-      None => col.name().to_string(),
+      Some(sort) => format!("{} {}", spec.name, sort_glyph(sort)),
+      None => spec.name.to_string(),
     };
 
     let table = cx.entity();
-    div()
-      .px(1.)
-      .bg(bg)
-      .when(sort.is_some(), |this| {
-        on_left_click(this, move |cx| {
-          table.update(cx, |state, cx| {
+    on_left_click(
+      div()
+        .w_full()
+        .flex()
+        .when(align == TextAlign::Center, Div::justify_center)
+        .when(align == TextAlign::Right, Div::justify_end)
+        .px(1.)
+        .bg(bg)
+        .fg(fg)
+        .child(label),
+      move |cx| {
+        table.update(cx, |state, cx| {
+          if state.selection_mode() == SelectionMode::Column {
+            state.set_selected_column(Some(col_idx), cx);
+          } else if sort.is_some() {
             state.adapter_mut().cycle_column_sort(col_idx);
             cx.notify();
-          });
-        })
-      })
-      .child(label)
+          }
+        });
+      },
+    )
   }
 
   fn render_td(
     &mut self,
     row_idx: usize,
     col_idx: usize,
+    cell_state: TableCellState,
     _: &mut Window,
     cx: &mut Context<TableState<Self>>,
   ) -> impl IntoElement {
     let Some(row) = self.rows.get(row_idx) else {
       return div().px(1.).child("---");
     };
+    let Some(spec) = self.columns.get(col_idx) else {
+      return div().px(1.).child("---");
+    };
 
-    let col = self.column(col_idx, cx);
-    let is_selected = self.selected_row == Some(row_idx);
+    let align = spec.align;
+    let is_selectable = spec.is_selectable;
+    let is_crosshair = !cell_state.is_selected
+      && (cell_state.is_row_selected || cell_state.is_column_selected);
 
-    let value = match col.key() {
+    let value = match spec.key {
       "id" => {
-        if is_selected {
+        if cell_state.is_row_selected {
           format!(">{}", row.id)
         } else {
           format!("{}", row.id)
@@ -846,13 +938,31 @@ impl TableAdapter for CatalogAdapter {
 
     let table = cx.entity();
     let cell = div()
+      .w_full()
+      .flex()
+      .when(align == TextAlign::Center, Div::justify_center)
+      .when(align == TextAlign::Right, Div::justify_end)
       .px(1.)
-      .when(is_selected, |this| this.bg(rgb(BG_ROW_SELECTED)))
+      .when(
+        !is_selectable && !cell_state.is_selected && !cell_state.is_confirmed,
+        |this| this.fg(rgb(FG_MUTED)),
+      )
+      .when(is_crosshair, |this| this.bg(rgb(BG_CROSSHAIR)))
+      .when(cell_state.is_confirmed && !cell_state.is_selected, |this| {
+        this.bg(rgb(BG_CONFIRMED)).fg(rgb(FG_SELECTED))
+      })
+      .when(cell_state.is_selected, |this| {
+        this.bg(rgb(BG_SELECTED)).fg(rgb(FG_SELECTED))
+      })
       .child(value);
 
     on_left_click(cell, move |cx| {
-      table.update(cx, |state, cx| {
-        state.set_selected_row(Some(row_idx), cx);
+      table.update(cx, |state, cx| match state.selection_mode() {
+        SelectionMode::Row => state.set_selected_row(Some(row_idx), cx),
+        SelectionMode::Column => state.set_selected_column(Some(col_idx), cx),
+        SelectionMode::Cell => {
+          state.set_selected_cell(Some((row_idx, col_idx)), cx);
+        }
       });
     })
   }
@@ -882,10 +992,13 @@ where
     rgb(BG_BUTTON)
   };
 
-  on_left_click(div().px(1.).bg(bg).child(label), move |cx| {
-    cx.prevent_default();
-    on_click(cx);
-  })
+  on_left_click(
+    div().px(1.).bg(bg).fg(rgb(FG_SELECTED)).child(label),
+    move |cx| {
+      cx.prevent_default();
+      on_click(cx);
+    },
+  )
 }
 
 const fn selection_mode_label(mode: SelectionMode) -> &'static str {
@@ -907,48 +1020,55 @@ const fn sort_glyph(sort: ColumnSort) -> &'static str {
 fn build_column_specs() -> Vec<ColumnSpec> {
   vec![
     ColumnSpec::new("id", "#")
-      .width(6)
+      .width(ColumnWidth::Fixed(6))
       .align(TextAlign::Right)
       .fixed(ColumnFixed::Left)
       .selectable(false),
+    // percent width clamped between min_width and max_width.
     ColumnSpec::new("title", "title")
-      .width(24)
+      .width(ColumnWidth::Percent(0.22))
+      .min_width(18)
+      .max_width(32)
       .align(TextAlign::Left)
       .fixed(ColumnFixed::Left)
       .sort(ColumnSort::Default),
-    // width < min_width exercises column min_width clamping.
+    // fixed width < min_width exercises column min_width clamping.
     ColumnSpec::new("kind", "kind")
-      .width(4)
+      .width(ColumnWidth::Fixed(4))
       .min_width(10)
       .align(TextAlign::Center)
       .sort(ColumnSort::Default),
-    // width == 0 exercises default column width fallback.
+    // auto width exercises default column width fallback.
     ColumnSpec::new("creator", "creator").align(TextAlign::Left),
     ColumnSpec::new("year", "year")
-      .width(8)
+      .width(ColumnWidth::Fixed(8))
       .align(TextAlign::Center)
       .sort(ColumnSort::Descending),
     ColumnSpec::new("episodes", "eps")
-      .width(8)
+      .width(ColumnWidth::Fixed(8))
       .align(TextAlign::Right)
       .sort(ColumnSort::Default),
     ColumnSpec::new("genre", "genre")
-      .width(14)
+      .width(ColumnWidth::Flex(1.0))
+      .min_width(12)
+      .max_width(22)
       .align(TextAlign::Left),
     ColumnSpec::new("studio", "studio")
-      .width(18)
+      .width(ColumnWidth::Flex(1.0))
+      .min_width(14)
+      .max_width(24)
       .align(TextAlign::Left),
     ColumnSpec::new("region", "region")
-      .width(10)
+      .width(ColumnWidth::Fixed(8))
       .align(TextAlign::Center),
-    // width > max_width exercises column max_width clamping.
+    // flex column with higher weight that expands into remaining width.
     ColumnSpec::new("notes", "notes")
-      .width(40)
-      .max_width(24)
+      .width(ColumnWidth::Flex(2.0))
+      .min_width(24)
       .align(TextAlign::Left)
       .selectable(false),
     ColumnSpec::new("rating", "rating")
-      .width(11)
+      .width(ColumnWidth::Fixed(11))
       .align(TextAlign::Right)
       .fixed(ColumnFixed::Right)
       .sort(ColumnSort::Ascending),

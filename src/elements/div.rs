@@ -3,15 +3,15 @@
 use smallvec::SmallVec;
 
 use crate::{
-  AnyElement, App, Element, Hitbox, InteractiveElement, Interactivity,
+  AnyElement, App, Color, Element, Hitbox, InteractiveElement, Interactivity,
   IntoElement, ParentElement, Pos, Rect, Refine as _, Size, Style,
-  StyleRefinement, StyleableElement, TabStop, Window, get_terminal,
+  StyleRefinement, StyleableElement, TabStop, Terminal, Window, get_terminal,
 };
 
 #[doc(hidden)]
 pub struct DivRequestLayoutState {
   child_node_ids: SmallVec<[taffy::NodeId; 8]>,
-  style: Style,
+  pub(crate) style: Style,
 }
 
 #[derive(Debug)]
@@ -101,11 +101,7 @@ impl Element for Div {
         child_min = child_min.min(child_bounds.as_pos());
         child_max = child_max.max(child_bounds.as_bottom_right_pos());
       }
-      let border = request_layout.style.border;
-      let bl = border.left.into_raw().value() as u16;
-      let br = border.right.into_raw().value() as u16;
-      let bt = border.top.into_raw().value() as u16;
-      let bb = border.bottom.into_raw().value() as u16;
+      let (bl, br, bt, bb) = border_widths(request_layout.style.border);
       let mut lock = scroll_handle.0.borrow_mut();
       lock.bounds = Rect {
         x: bounds.x + bl,
@@ -150,9 +146,9 @@ impl Element for Div {
       return;
     }
 
-    if let Some(bg) = request_layout.style.background {
-      get_terminal().write().fill_background(bounds, bg);
-    }
+    let bg = request_layout.style.background;
+    let fg = request_layout.style.foreground;
+    let has_fg = fg.is_some();
 
     if let Some(focus_handle) =
       self.interactivity.tracking_focus_handle.as_ref()
@@ -176,40 +172,34 @@ impl Element for Div {
       .as_ref()
       .map(|pos| *pos.borrow())
       .unwrap_or_default();
-    let border = request_layout.style.border;
-    let bt = border.top.into_raw().value() as u16;
-    let bb = border.bottom.into_raw().value() as u16;
-    let bl = border.left.into_raw().value() as u16;
-    let br = border.right.into_raw().value() as u16;
+    let (bl, br, bt, bb) = border_widths(request_layout.style.border);
     let has_border = (bl | br | bt | bb) > 0;
     let overflow = request_layout.style.overflow;
-    let clip_x = has_border
-      || matches!(
-        overflow.x,
-        taffy::Overflow::Hidden
-          | taffy::Overflow::Clip
-          | taffy::Overflow::Scroll
-      );
-    let clip_y = has_border
-      || matches!(
-        overflow.y,
-        taffy::Overflow::Hidden
-          | taffy::Overflow::Clip
-          | taffy::Overflow::Scroll
-      );
-    let hitbox = Hitbox {
-      bounds: get_terminal().read().visible_bounds(bounds),
-    };
+    let clip_x = has_border || clips_overflow(overflow.x);
+    let clip_y = has_border || clips_overflow(overflow.y);
     let has_clip = clip_x || clip_y;
-    if has_clip {
-      let clip = Rect {
-        x: bounds.x.saturating_add(bl),
-        y: bounds.y.saturating_add(bt),
-        width: bounds.width.saturating_sub(bl.saturating_add(br)),
-        height: bounds.height.saturating_sub(bt.saturating_add(bb)),
+    let hitbox = {
+      let mut terminal = get_terminal().write();
+      if let Some(fg) = fg {
+        terminal.push_fg(Color::Rgb(fg));
+      }
+      if let Some(bg) = bg {
+        terminal.fill_background(bounds, bg);
+      }
+      let hitbox = Hitbox {
+        bounds: terminal.visible_bounds(bounds),
       };
-      get_terminal().write().push_clip_axes(clip, clip_x, clip_y);
-    }
+      if has_clip {
+        let clip = Rect {
+          x: bounds.x.saturating_add(bl),
+          y: bounds.y.saturating_add(bt),
+          width: bounds.width.saturating_sub(bl.saturating_add(br)),
+          height: bounds.height.saturating_sub(bt.saturating_add(bb)),
+        };
+        terminal.push_clip_axes(clip, clip_x, clip_y);
+      }
+      hitbox
+    };
 
     if let Some(focus_handle) =
       self.interactivity.tracking_focus_handle.as_ref()
@@ -220,27 +210,37 @@ impl Element for Div {
         .push((hitbox.clone(), focus_handle.clone()));
     }
 
+    let has_scroll = scroll_offset.x != 0 || scroll_offset.y != 0;
     window.with_tab_group(self.interactivity.tab_group, |window| {
       self.interactivity.apply_mouse_listeners(&hitbox, window);
       self.interactivity.apply_keyboard_listeners(window);
-      let old_offset = {
+      let old_offset = has_scroll.then(|| {
         let mut terminal = get_terminal().write();
         let old_offset = terminal.draw_offset;
         terminal.draw_offset.0 -= i64::from(scroll_offset.x);
         terminal.draw_offset.1 -= i64::from(scroll_offset.y);
         old_offset
-      };
+      });
       for child in &mut self.children {
         child.render(window, cx);
       }
-      get_terminal().write().draw_offset = old_offset;
+      if let Some(old_offset) = old_offset {
+        get_terminal().write().draw_offset = old_offset;
+      }
     });
 
-    if has_clip {
-      get_terminal().write().clip_rect_stack.pop();
+    if has_clip || has_border || has_fg {
+      let mut terminal = get_terminal().write();
+      if has_clip {
+        terminal.clip_rect_stack.pop();
+      }
+      if has_border {
+        draw_border(&mut terminal, bounds, bl, br, bt, bb);
+      }
+      if has_fg {
+        terminal.pop_fg();
+      }
     }
-    let border = request_layout.style.border;
-    draw_border(bounds, border);
   }
 }
 impl IntoElement for Div {
@@ -277,16 +277,35 @@ pub fn div() -> Div {
   Div::default()
 }
 
-fn draw_border(bounds: Rect, border: taffy::Rect<taffy::LengthPercentage>) {
-  let bl = border.left.into_raw().value() as u16;
-  let br = border.right.into_raw().value() as u16;
-  let bt = border.top.into_raw().value() as u16;
-  let bb = border.bottom.into_raw().value() as u16;
+fn border_widths(
+  border: taffy::Rect<taffy::LengthPercentage>,
+) -> (u16, u16, u16, u16) {
+  (
+    border.left.into_raw().value() as u16,
+    border.right.into_raw().value() as u16,
+    border.top.into_raw().value() as u16,
+    border.bottom.into_raw().value() as u16,
+  )
+}
 
-  if (bl | br | bt | bb) == 0 || bounds.width == 0 || bounds.height == 0 {
+fn clips_overflow(overflow: taffy::Overflow) -> bool {
+  matches!(
+    overflow,
+    taffy::Overflow::Hidden | taffy::Overflow::Clip | taffy::Overflow::Scroll
+  )
+}
+
+fn draw_border(
+  terminal: &mut Terminal,
+  bounds: Rect,
+  bl: u16,
+  br: u16,
+  bt: u16,
+  bb: u16,
+) {
+  if bounds.width == 0 || bounds.height == 0 {
     return;
   }
-  let mut terminal = get_terminal().write();
 
   let left = bounds.x;
   let right = bounds.x.saturating_add(bounds.width - 1);

@@ -7,7 +7,7 @@ use taffy::{AvailableSpace, Dimension};
 
 pub use crate::geometry::Axis;
 use crate::{
-  AnyElement, App, Context, DispatchPhase, Div, Element, Entity, Hitbox,
+  AnyElement, App, Color, Context, DispatchPhase, Div, Element, Entity, Hitbox,
   IntoElement, Modifiers, ParentElement as _, Rect, StyleRefinement,
   StyleableElement, Window, div, get_terminal,
 };
@@ -439,8 +439,12 @@ impl Element for UniformList {
       }
     });
 
+    let has_fg = request_layout.base.style.foreground.is_some();
     let old_offset = {
       let mut terminal = get_terminal().write();
+      if let Some(fg) = request_layout.base.style.foreground {
+        terminal.push_fg(Color::Rgb(fg));
+      }
       terminal.push_clip(viewport);
       terminal.draw_offset
     };
@@ -476,6 +480,9 @@ impl Element for UniformList {
     let mut terminal = get_terminal().write();
     terminal.draw_offset = old_offset;
     terminal.clip_rect_stack.pop();
+    if has_fg {
+      terminal.pop_fg();
+    }
   }
 }
 impl IntoElement for UniformList {

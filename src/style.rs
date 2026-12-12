@@ -141,6 +141,7 @@ pub struct Style {
   pub flex_shrink: f32,
 
   pub background: Option<Rgb>,
+  pub foreground: Option<Rgb>,
 
   pub grid_template_rows: Vec<taffy::GridTemplateComponent<String>>,
   pub grid_template_columns: Vec<taffy::GridTemplateComponent<String>>,
@@ -195,6 +196,7 @@ impl From<taffy::Style> for Style {
       flex_grow: style.flex_grow,
       flex_shrink: style.flex_shrink,
       background: None,
+      foreground: None,
       grid_template_rows: style.grid_template_rows,
       grid_template_columns: style.grid_template_columns,
       grid_auto_rows: style.grid_auto_rows,

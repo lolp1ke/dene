@@ -78,6 +78,7 @@ pub(crate) struct Terminal {
 
   pub(crate) clip_rect_stack: Vec<Rect>,
   pub(crate) draw_offset: (i64, i64),
+  fg_stack: Vec<Color>,
 
   front: Buffer,
   back: Buffer,
@@ -121,6 +122,7 @@ impl Terminal {
       height,
       clip_rect_stack: Vec::new(),
       draw_offset: (0, 0),
+      fg_stack: Vec::new(),
       front: Buffer::new(buf_len),
       back: Buffer::new(buf_len),
     }
@@ -137,6 +139,7 @@ impl Terminal {
     self.back = Buffer::new(len);
     self.clip_rect_stack.clear();
     self.draw_offset = (0, 0);
+    self.fg_stack.clear();
   }
 
   pub(crate) fn visible_bounds(&self, bounds: Rect) -> Rect {
@@ -181,7 +184,20 @@ impl Terminal {
     self.clip_rect_stack.push(clip);
   }
 
+  pub(crate) fn push_fg(&mut self, color: Color) {
+    self.fg_stack.push(color);
+  }
+
+  pub(crate) fn pop_fg(&mut self) {
+    self.fg_stack.pop();
+  }
+
+  fn current_fg(&self) -> Color {
+    self.fg_stack.last().copied().unwrap_or(Color::Reset)
+  }
+
   pub(crate) fn clear(&mut self) {
+    self.fg_stack.clear();
     self.back.clear();
   }
   pub(crate) fn render(&mut self) {
@@ -320,6 +336,7 @@ impl Terminal {
       return;
     }
 
+    let fg = self.current_fg();
     let stride = usize::from(self.width);
     let row_start = y as usize * stride;
     let row_end = row_start + stride;
@@ -344,6 +361,7 @@ impl Terminal {
           &visible[offset..=offset],
           1,
           attrs,
+          fg,
           row_start,
           row_end,
         );
@@ -370,7 +388,7 @@ impl Terminal {
         let index = row_start + x as usize;
         self
           .back
-          .write(index, grapheme, width, attrs, row_start, row_end);
+          .write(index, grapheme, width, attrs, fg, row_start, row_end);
       }
       x = next_x;
     }
@@ -396,13 +414,14 @@ impl Terminal {
     if x < clip_left || next_x > clip_right {
       return;
     }
+    let fg = self.current_fg();
     let stride = usize::from(self.width);
     let row_start = y as usize * stride;
     let row_end = row_start + stride;
     let index = row_start + x as usize;
     self
       .back
-      .write(index, grapheme, width, attrs, row_start, row_end);
+      .write(index, grapheme, width, attrs, fg, row_start, row_end);
   }
 
   pub(crate) fn add_attrs_at(&mut self, x: u16, y: u16, attrs: CellAttrs) {
@@ -415,6 +434,7 @@ impl Terminal {
       return;
     }
 
+    let fg = self.current_fg();
     let stride = usize::from(self.width);
     let row_start = y as usize * stride;
     let row_end = row_start + stride;
@@ -426,6 +446,9 @@ impl Terminal {
     let end = (idx + width).min(row_end);
     for cell in &mut self.back.cells[idx..end] {
       cell.attrs |= attrs;
+      if cell.fg == Color::Reset && fg != Color::Reset {
+        cell.fg = fg;
+      }
     }
   }
 
@@ -444,6 +467,7 @@ impl Terminal {
       return;
     }
 
+    let fg = self.current_fg();
     let stride = usize::from(self.width);
     let row_start = y as usize * stride;
     let row_end = row_start + stride;
@@ -452,15 +476,17 @@ impl Terminal {
     let span_end = (idx + span_width).min(row_start + clip_right as usize);
     self
       .back
-      .write(idx, "\u{258f}", 1, attrs, row_start, row_end);
+      .write(idx, "\u{258f}", 1, attrs, fg, row_start, row_end);
     if !attrs.is_empty() {
       for cell in &mut self.back.cells[idx + 1..span_end] {
         cell.attrs = attrs;
+        cell.fg = fg;
       }
     }
   }
 
   pub(crate) fn fill_background(&mut self, bounds: Rect, color: Rgb) {
+    let fg = self.current_fg();
     let visible = self.visible_bounds(bounds);
 
     let stride = usize::from(self.width);
@@ -474,9 +500,15 @@ impl Terminal {
       let row_end = row_start + stride;
       for x in left..(left + width) {
         let idx = row_start + x;
-        self
-          .back
-          .write(idx, " ", 1, CellAttrs::empty(), row_start, row_end);
+        self.back.write(
+          idx,
+          " ",
+          1,
+          CellAttrs::empty(),
+          fg,
+          row_start,
+          row_end,
+        );
         self.back.cells[idx].bg = Color::Rgb(color);
       }
     }
@@ -527,12 +559,17 @@ impl Buffer {
     }
   }
 
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "internal cell buffer write helper"
+  )]
   fn write(
     &mut self,
     idx: usize,
     symbol: &str,
     width: usize,
     attrs: CellAttrs,
+    fg: Color,
     row_start: usize,
     row_end: usize,
   ) {
@@ -541,7 +578,7 @@ impl Buffer {
       cell.symbol.clear();
       cell.symbol.push_str(symbol);
       cell.attrs = attrs;
-      cell.fg = Color::Reset;
+      cell.fg = fg;
       return;
     }
 
@@ -563,10 +600,12 @@ impl Buffer {
     self.cells[idx].symbol.push_str(symbol);
     self.cells[idx].width = (write_end - idx) as u16;
     self.cells[idx].attrs = attrs;
+    self.cells[idx].fg = fg;
     for cell in &mut self.cells[idx + 1..write_end] {
       cell.symbol.clear();
       cell.width = 0;
       cell.attrs = attrs;
+      cell.fg = fg;
       cell.bg = background;
     }
   }
