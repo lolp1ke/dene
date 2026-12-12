@@ -24,6 +24,7 @@ actions! {
     Up,
     Down,
     Cancel,
+    Submit,
   ]
 }
 
@@ -148,7 +149,6 @@ pub trait TableAdapter: Sized {
   ) -> impl IntoElement {
     self.column(col_idx, cx).name
   }
-
   fn render_td(
     &mut self,
     row_idx: usize,
