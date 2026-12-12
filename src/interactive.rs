@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::{App, Axis, Entity, Keystroke, Modifiers, Pos, Window};
+use crate::{App, Axis, Context, Entity, Keystroke, Modifiers, Pos, Window};
 
 #[derive(Debug)]
 pub(crate) enum MouseInput {
@@ -77,7 +77,7 @@ pub trait InputHandler: 'static {
   fn insert_str(
     &mut self,
     range: Option<Range<usize>>,
-    str: &str,
+    text: &str,
     window: &mut Window,
     cx: &mut App,
   );
@@ -87,19 +87,35 @@ pub trait InputHandler: 'static {
     cx: &mut App,
   ) -> Option<(Range<usize>, bool)>;
 }
+
+pub trait EntityInputHandler: 'static + Sized {
+  fn insert_str(
+    &mut self,
+    range: Option<Range<usize>>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  );
+  fn selected_text(
+    &mut self,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> Option<(Range<usize>, bool)>;
+}
+
 impl<V> InputHandler for Entity<V>
 where
-  V: InputHandler,
+  V: EntityInputHandler,
 {
   fn insert_str(
     &mut self,
     range: Option<Range<usize>>,
-    str: &str,
+    text: &str,
     window: &mut Window,
     cx: &mut App,
   ) {
     self.update(cx, |this, cx| {
-      this.insert_str(range, str, window, cx);
+      this.insert_str(range, text, window, cx);
     });
   }
   fn selected_text(

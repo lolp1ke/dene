@@ -62,8 +62,8 @@ struct HelloWorld {
 impl HelloWorld {
   fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
     let this = cx.entity();
-    let input = cx.new_entity(InputState::new);
-    let input2 = cx.new_entity(InputState::new);
+    let input = cx.new_entity(|cx| InputState::new(window, cx));
+    let input2 = cx.new_entity(|cx| InputState::new(window, cx));
     window.focus(&input.focus_handle(cx));
 
     cx.on_event(&input, {

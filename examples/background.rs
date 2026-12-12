@@ -65,7 +65,7 @@ impl Backgrounds {
 
     Self {
       panel_focus,
-      input: cx.new_entity(InputState::new),
+      input: cx.new_entity(|cx| InputState::new(window, cx)),
       scroll: UniformListScrollHandle::new(),
     }
   }
